@@ -1,9 +1,14 @@
 """Lenovo Legion Spectrum HID protocol (ITE 8258).
 
-Pure byte-building — nothing here touches a device.
+Byte-building, device I/O, and protocol operations.
 """
 
+import array
+import fcntl
+import glob
+import os
 import struct
+import time
 from collections.abc import Iterable, Sequence
 
 from . import layout
@@ -113,12 +118,6 @@ def parse_keycodes(response: bytes) -> list[int]:
     return [struct.unpack_from("<H", response, off + 2 * i)[0] for i in range(n_keys)]
 
 
-import array
-import fcntl
-import glob
-import os
-import time
-
 MIN_PROFILE = 1
 MAX_PROFILE = 7
 
@@ -207,6 +206,8 @@ class Device:
         return self.query(OP_PROFILE)[4]
 
     def select_profile(self, profile: int) -> None:
+        if not MIN_PROFILE <= profile <= MAX_PROFILE:
+            raise ValueError(f"profile must be {MIN_PROFILE}-{MAX_PROFILE}, got {profile}")
         self.set_feature(request(OP_PROFILE_CHANGE, bytes([profile])))
         # The switch is not synchronous; writing immediately after it was
         # observed landing in the previously selected slot.
@@ -216,8 +217,6 @@ class Device:
         self.set_feature(request(OP_BRIGHTNESS, bytes([max(0, min(9, level))])))
 
     def write_effects(self, profile: int, effects) -> None:
-        if not MIN_PROFILE <= profile <= MAX_PROFILE:
-            raise ValueError(f"profile must be {MIN_PROFILE}-{MAX_PROFILE}, got {profile}")
         packet = build_effect_packet(profile, effects)
-        self.select_profile(profile)
+        self.select_profile(profile)  # Validates profile range
         self.set_feature(packet)

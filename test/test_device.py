@@ -4,25 +4,39 @@ from conftest import FakeIo
 
 
 def make_device(responses=None):
-    slept = []
-    dev = spectrum.Device(FakeIo(responses), sleep=slept.append)
-    return dev, slept
+    events = []
+    def sleep_func(secs):
+        events.append(("sleep", secs))
+    dev = spectrum.Device(FakeIo(responses, events=events), sleep=sleep_func)
+    return dev, events
 
 
 def test_select_profile_writes_0xc8_then_sleeps_200ms():
-    dev, slept = make_device()
+    dev, events = make_device()
     dev.select_profile(7)
     assert dev.io.writes[0][:5] == bytes([0x07, 0xC8, 0xC0, 0x03, 7])
-    assert slept == [0.2]
+    # Verify ordering: write first, then sleep
+    assert events == [("write", dev.io.writes[0]), ("sleep", 0.2)]
+
+
+def test_select_profile_rejects_out_of_range_profile():
+    dev, _ = make_device()
+    with pytest.raises(ValueError, match="profile"):
+        dev.select_profile(0)
+    with pytest.raises(ValueError, match="profile"):
+        dev.select_profile(8)
 
 
 def test_write_effects_selects_the_profile_before_writing():
-    dev, _ = make_device()
+    dev, events = make_device()
     eff = spectrum.build_effect(1, spectrum.EFFECTS["static"], [(1, 2, 3)], [0x0001])
     dev.write_effects(7, [eff])
-    assert dev.io.writes[0][1] == spectrum.OP_PROFILE_CHANGE
-    assert dev.io.writes[1][1] == spectrum.OP_EFFECT_CHANGE
-    assert dev.io.writes[1][4] == 7
+    # Verify write order: 0xC8 (OP_PROFILE_CHANGE) → sleep 0.2 → 0xCB (OP_EFFECT_CHANGE)
+    assert len(events) == 3
+    assert events[0][0] == "write" and events[0][1][1] == spectrum.OP_PROFILE_CHANGE
+    assert events[1] == ("sleep", 0.2)
+    assert events[2][0] == "write" and events[2][1][1] == spectrum.OP_EFFECT_CHANGE
+    assert events[2][1][4] == 7
 
 
 def test_write_effects_refuses_a_profile_outside_1_to_7():
