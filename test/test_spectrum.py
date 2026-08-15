@@ -44,6 +44,12 @@ def test_build_effect_packet_raises_when_too_large_to_fit():
         spectrum.build_effect_packet(7, [eff] * 8)
 
 
+def test_request_raises_when_payload_exceeds_report_size():
+    oversized_payload = bytes(960)  # Payload alone is already 960 bytes
+    with pytest.raises(ValueError, match="exceeds"):
+        spectrum.request(spectrum.OP_BRIGHTNESS, oversized_payload)
+
+
 def test_parse_keycodes_reads_the_captured_device_response():
     raw = open("docs/superpowers/specs/fixture-effect-readback.bin", "rb").read()
     codes = spectrum.parse_keycodes(raw)

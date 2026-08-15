@@ -52,7 +52,12 @@ def header(op: int, size: int = 0xC0) -> bytes:
 
 
 def request(op: int, payload: bytes = b"") -> bytes:
-    return (header(op) + payload).ljust(REPORT_SIZE, b"\x00")
+    hdr = header(op)
+    if len(hdr) + len(payload) > REPORT_SIZE:
+        raise ValueError(
+            f"request payload is {len(hdr) + len(payload)} bytes, exceeds the {REPORT_SIZE}-byte report"
+        )
+    return (hdr + payload).ljust(REPORT_SIZE, b"\x00")
 
 
 def build_effect(
