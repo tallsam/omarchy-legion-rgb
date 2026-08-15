@@ -60,23 +60,31 @@ MAX_LIGHTNESS = 0.85
 
 # Saturation floor below which a colour reads as greyscale rather than a hue
 # — theme-provided anchors are trusted as-is and never checked against this,
-# but every synthesised variant's saturation is pulled up to at least this
-# *unless the seed itself is achromatic* — see ACHROMATIC_SATURATION_EPSILON.
+# but every synthesised variant's saturation is pulled toward at least this,
+# via a *continuous ramp* (SATURATION_RAMP_END below), not applied flat.
 MIN_SATURATION = 0.35
 
-# Saturation below which a seed is treated as achromatic (grey) rather than
-# a genuine hue. `colorsys.rgb_to_hls` returns hue 0.0 for any colour at
-# s=0 — not because the colour is red, but because hue is mathematically
-# undefined at zero saturation and 0.0 is just what the implementation
-# happens to return. Below this threshold, that 0.0 must not be trusted as
-# "this seed's hue is red": a grey accent (e.g. #808080, S=0) synthesised
-# the normal way would rotate/hold a meaningless hue of 0 and then apply
-# MIN_SATURATION, manufacturing an actual red — a grey theme's keyboard
-# turning red is exactly the class of bug the tonal-first rewrite existed
-# to eliminate, just via an undefined-hue corner instead of a hue-spread
-# one. Achromatic seeds instead vary lightness only, holding saturation at
-# zero — see `_achromatic_variant` and the dispatch in `synthesize()`.
-ACHROMATIC_SATURATION_EPSILON = 0.05
+# A variant's saturation floor ramps linearly from the seed's own saturation
+# (at seed S=0, floor=0 — see `_saturation_floor`) up to MIN_SATURATION (at
+# seed S>=SATURATION_RAMP_END). A *flat* MIN_SATURATION floor — applied the
+# same regardless of how saturated the seed actually was — is what used to
+# make a seed's own saturation irrelevant below the floor: two real 8-bit
+# colours one RGB unit apart, e.g. (118,118,130) S=0.0484 and (118,118,131)
+# S=0.0522, straddling the old hard achromatic/chromatic threshold (0.05),
+# synthesised a pure grey ladder and a fully-saturated blue ladder
+# respectively — a discontinuity in output for an imperceptible change in
+# input. The ramp fixes that: a nearly-grey seed's variants stay nearly
+# grey, and only a *meaningfully* chromatic seed gets the full floor.
+#
+# 0.10 was chosen, not the 0.2-0.3 an unconstrained choice might land on,
+# because it must stay at or below Blackgold's accent saturation (~0.111):
+# once a seed's saturation reaches SATURATION_RAMP_END, this floor reduces
+# to exactly MIN_SATURATION regardless of how far above it sits, so this is
+# the largest value that still leaves Blackgold's (and vivid-blue's, whose
+# anchors sit far higher still) output mathematically identical to before
+# this ramp existed — required, since both are pinned byte-for-byte by
+# regression tests.
+SATURATION_RAMP_END = 0.10
 
 # Absolute lightness rungs a tonal variant is placed on, evenly spaced
 # across [MIN_LIGHTNESS, MAX_LIGHTNESS]. These are *absolute* targets, not
@@ -92,19 +100,24 @@ _LIGHTNESS_RUNGS = tuple(
     for i in range(_RUNG_COUNT)
 )
 
-# A separate, finer lightness ladder used only for achromatic seeds — kept
-# distinct from _LIGHTNESS_RUNGS so this never perturbs the chromatic path
-# (whose exact output is pinned byte-for-byte by the Blackgold/vivid-blue
-# regression tests). Achromatic variants have no hue or saturation degrees
-# of freedom to fall back on — every candidate at a given rung is exactly
-# one grey value — so an unlucky seed lightness sitting almost exactly
-# between two of only 6 rungs can lose *both* neighbours to the
-# distinctness check (each too close to the seed) and come up short. A
-# finer ladder leaves enough rungs regardless of where the seed falls.
-_ACHROMATIC_RUNG_COUNT = 12
-_ACHROMATIC_LIGHTNESS_RUNGS = tuple(
-    MIN_LIGHTNESS + (MAX_LIGHTNESS - MIN_LIGHTNESS) * i / (_ACHROMATIC_RUNG_COUNT - 1)
-    for i in range(_ACHROMATIC_RUNG_COUNT)
+# A separate, finer lightness ladder used for any seed inside the ramp zone
+# (saturation < SATURATION_RAMP_END) — a numerical-collision safeguard, not
+# a colour one. Below that saturation, `_variant`'s continuous ramp keeps
+# chroma low, so redmean distance between candidates comes mostly from
+# lightness alone — much like a seed with literally zero saturation. With
+# only 6 ordinary rungs, an unlucky seed lightness sitting almost exactly
+# between two of them can lose *both* neighbours to the distinctness check
+# (each too close to the seed), and 12 rungs still measurably fails
+# (fuzz-tested: dozens of failures per 300 trials in the low-saturation
+# zone). 16 rungs was the smallest count that eliminated failures across
+# 15,000 fuzz trials spanning the full ramp zone (S in [0, 0.10)) — see
+# test/test_palette.py. A seed at or above SATURATION_RAMP_END uses the
+# ordinary 6-rung ladder — required for Blackgold/vivid-blue, both pinned
+# byte-for-byte, to reproduce their exact pre-ramp output.
+_LOW_SATURATION_RUNG_COUNT = 16
+_LOW_SATURATION_LIGHTNESS_RUNGS = tuple(
+    MIN_LIGHTNESS + (MAX_LIGHTNESS - MIN_LIGHTNESS) * i / (_LOW_SATURATION_RUNG_COUNT - 1)
+    for i in range(_LOW_SATURATION_RUNG_COUNT)
 )
 
 # Saturation offsets layered onto each lightness rung, small enough that
@@ -159,7 +172,7 @@ def _is_lit(color: Color) -> bool:
 
 
 def _rungs_by_proximity(seed_lightness: float) -> list[int]:
-    """Rung indices ordered nearest-to-seed first.
+    """Rung indices ordered nearest-to-seed first, over the ordinary 6-rung ladder.
 
     So the first tonal variants tried are the smallest step away from the
     seed's own lightness, walking further out only as more are needed —
@@ -171,54 +184,75 @@ def _rungs_by_proximity(seed_lightness: float) -> list[int]:
     )
 
 
-def _is_achromatic(saturation: float) -> bool:
-    return saturation < ACHROMATIC_SATURATION_EPSILON
-
-
-def _tonal_variant(seed: Color, rung_index: int, sat_step: int) -> Color:
-    """A same-hue variant of `seed` on a fixed lightness rung, hue untouched.
-
-    Chromatic seeds only — see `_achromatic_variant` for achromatic ones,
-    dispatched at the call site in `synthesize()` so this function's
-    behaviour (and the Blackgold/vivid-blue byte-exact output it produces)
-    never changes based on a seed it was never meant to handle.
-    """
-    h, _, s = _hls(seed)
-    l = _LIGHTNESS_RUNGS[rung_index]
-    s = min(max(s + _SATURATION_DELTAS[sat_step % len(_SATURATION_DELTAS)], MIN_SATURATION), 1.0)
-    r2, g2, b2 = colorsys.hls_to_rgb(h, l, s)
-    return (round(r2 * 255), round(g2 * 255), round(b2 * 255))
-
-
-def _hue_nudged_variant(seed: Color, rung_index: int, sat_step: int, nudge_index: int) -> Color:
-    """Last-resort: a `_tonal_variant` with a small additional hue nudge. Chromatic seeds only."""
-    h, _, s = _hls(seed)
-    h = (h + _HUE_NUDGE_DEGREES[nudge_index % len(_HUE_NUDGE_DEGREES)] / 360) % 1.0
-    l = _LIGHTNESS_RUNGS[rung_index]
-    s = min(max(s + _SATURATION_DELTAS[sat_step % len(_SATURATION_DELTAS)], MIN_SATURATION), 1.0)
-    r2, g2, b2 = colorsys.hls_to_rgb(h, l, s)
-    return (round(r2 * 255), round(g2 * 255), round(b2 * 255))
-
-
-def _achromatic_rungs_by_proximity(seed_lightness: float) -> list[int]:
-    """Like `_rungs_by_proximity`, but over the finer achromatic ladder."""
+def _low_saturation_rungs_by_proximity(seed_lightness: float) -> list[int]:
+    """Like `_rungs_by_proximity`, but over the finer low-saturation ladder."""
     return sorted(
-        range(_ACHROMATIC_RUNG_COUNT),
-        key=lambda i: abs(_ACHROMATIC_LIGHTNESS_RUNGS[i] - seed_lightness),
+        range(_LOW_SATURATION_RUNG_COUNT),
+        key=lambda i: abs(_LOW_SATURATION_LIGHTNESS_RUNGS[i] - seed_lightness),
     )
 
 
-def _achromatic_variant(rung_index: int) -> Color:
-    """A grey at a fixed lightness rung — hue and saturation are both 0.
+def _is_low_saturation(saturation: float) -> bool:
+    """Whether a seed is inside the ramp zone — see SATURATION_RAMP_END."""
+    return saturation < SATURATION_RAMP_END
 
-    Hue is mathematically undefined at zero saturation (`colorsys` just
-    happens to return 0.0 for it), so it is never trusted as "this seed's
-    real hue is red"; saturation is held at 0 rather than pulled up to
-    MIN_SATURATION, so an achromatic seed synthesises more greys, not a
-    manufactured hue.
+
+def _saturation_floor(seed_saturation: float) -> float:
+    """The minimum output saturation for a variant derived from this seed.
+
+    Ramps linearly from the seed's own saturation (floor=0 at seed S=0 — a
+    grey seed's variants stay grey) up to MIN_SATURATION (at seed
+    S>=SATURATION_RAMP_END, where this reduces to exactly MIN_SATURATION
+    regardless of `seed_saturation`, matching the old flat-floor formula
+    for any meaningfully chromatic seed). Continuous and monotonic in
+    `seed_saturation` — no threshold at which a one-unit RGB change in the
+    seed causes a step change in the floor.
     """
-    value = round(_ACHROMATIC_LIGHTNESS_RUNGS[rung_index] * 255)
-    return (value, value, value)
+    ramp = min(seed_saturation / SATURATION_RAMP_END, 1.0)
+    return seed_saturation + ramp * (MIN_SATURATION - seed_saturation)
+
+
+def _variant(seed: Color, lightness: float, sat_step: int, hue_nudge_degrees: float = 0.0) -> Color:
+    """A variant of `seed` at a fixed `lightness`, with an optional hue nudge.
+
+    Saturation is offset by a step from `_SATURATION_DELTAS` and floored by
+    `_saturation_floor` — both scaled by the same ramp, so a seed at S=0
+    gets a delta of exactly 0 and a floor of exactly 0 (an exact grey seed
+    stays an exact grey regardless of which sat_step/hue_nudge_degrees is
+    requested), while a seed at or above SATURATION_RAMP_END reproduces the
+    original flat-MIN_SATURATION-floor behaviour exactly.
+    """
+    h, _, s = _hls(seed)
+    ramp = min(s / SATURATION_RAMP_END, 1.0)
+    delta = ramp * _SATURATION_DELTAS[sat_step % len(_SATURATION_DELTAS)]
+    new_s = min(max(s + delta, _saturation_floor(s)), 1.0)
+    new_h = (h + hue_nudge_degrees / 360) % 1.0
+    r2, g2, b2 = colorsys.hls_to_rgb(new_h, lightness, new_s)
+    return (round(r2 * 255), round(g2 * 255), round(b2 * 255))
+
+
+def _tonal_variant(seed: Color, rung_index: int, sat_step: int) -> Color:
+    """A same-hue variant of `seed` on a fixed ordinary-ladder lightness rung."""
+    return _variant(seed, _LIGHTNESS_RUNGS[rung_index], sat_step)
+
+
+def _hue_nudged_variant(seed: Color, rung_index: int, sat_step: int, nudge_index: int) -> Color:
+    """Last-resort: a `_tonal_variant` with a small additional hue nudge."""
+    nudge = _HUE_NUDGE_DEGREES[nudge_index % len(_HUE_NUDGE_DEGREES)]
+    return _variant(seed, _LIGHTNESS_RUNGS[rung_index], sat_step, hue_nudge_degrees=nudge)
+
+
+def _low_saturation_variant(seed: Color, rung_index: int, sat_step: int) -> Color:
+    """A variant of a low-saturation `seed` — same ramp maths, finer lightness ladder.
+
+    For a seed at exactly S=0, this reduces to an exact grey regardless of
+    `sat_step`: `_variant`'s ramp is 0, so its delta and floor are both
+    exactly 0. Hue is mathematically undefined at zero saturation
+    (`colorsys` just happens to return 0.0 for it) but is harmless here
+    since the resulting saturation is exactly 0 too, and
+    `colorsys.hls_to_rgb` ignores hue entirely at S=0.
+    """
+    return _variant(seed, _LOW_SATURATION_LIGHTNESS_RUNGS[rung_index], sat_step)
 
 
 def _named_colors(colors: dict) -> list[Color]:
@@ -257,11 +291,11 @@ def synthesize(colors: dict, count: int, base: Color) -> list[Color]:
     anchors (`accent`, `foreground`, ...) verbatim, kept as-is even when two
     anchors differ in hue (they're the theme's own colours). Any remaining
     shortfall is synthesised tonally: same-hue variants of the anchors
-    already found, walking lightness and saturation. Only if that can't
-    find enough separation does hue get nudged, in small last-resort steps.
-    An achromatic anchor (grey; hue is undefined at zero saturation) is
-    never treated as if its hue were meaningful — it synthesises further
-    greys, not a hue conjured from an undefined value.
+    already found, walking lightness and saturation continuously (see
+    `_saturation_floor`) — a barely-chromatic seed gets barely-chromatic
+    variants, not a hue conjured from a saturation it never had. Only if
+    that can't find enough separation does hue get nudged, in small
+    last-resort steps.
     """
     named = _named_colors(colors)
     if len(named) >= count:
@@ -278,18 +312,27 @@ def synthesize(colors: dict, count: int, base: Color) -> list[Color]:
     if len(result) >= count:
         return result[:count]
 
-    seeds = result if result else [base]
+    # A copy, not an alias: `result` is about to be mutated by pass 1/2
+    # below, and `seeds` must stay pinned to the theme's own anchors (found
+    # so far) rather than silently growing to include pass 1's own
+    # synthesised output as further "seeds" for pass 2.
+    seeds = list(result) if result else [base]
 
-    # Pass 1: pure tonal variants — hue fixed to each seed's own hue.
-    # Achromatic seeds (grey; see ACHROMATIC_SATURATION_EPSILON) use the
-    # dedicated finer grey ladder instead — see _achromatic_variant.
+    # Pass 1: pure tonal variants — hue fixed to each seed's own hue, and
+    # saturation continuous with the seed's own (see `_variant`). A seed
+    # inside the ramp zone (saturation < SATURATION_RAMP_END) uses the
+    # finer low-saturation lightness ladder instead — a numerical safeguard
+    # against losing rungs to the distinctness check when chroma-based
+    # separation is weak (see _LOW_SATURATION_LIGHTNESS_RUNGS), not a
+    # colour-manufacturing concern: every seed, in or out of the ramp zone,
+    # goes through the exact same continuous saturation formula.
     for seed in seeds:
         _, seed_l, seed_s = _hls(seed)
-        if _is_achromatic(seed_s):
-            for rung_index in _achromatic_rungs_by_proximity(seed_l):
+        if _is_low_saturation(seed_s):
+            for sat_step, rung_index in enumerate(_low_saturation_rungs_by_proximity(seed_l)):
                 if len(result) >= count:
                     break
-                candidate = _achromatic_variant(rung_index)
+                candidate = _low_saturation_variant(seed, rung_index, sat_step)
                 if _is_lit(candidate) and _is_distinct(candidate, result):
                     result.append(candidate)
         else:
@@ -303,16 +346,15 @@ def synthesize(colors: dict, count: int, base: Color) -> list[Color]:
             break
 
     # Pass 2 (last resort): the same lightness/saturation ladder with a
-    # small hue nudge layered on, only reached when pass 1 fell short.
-    # Achromatic seeds are skipped here — hue is meaningless for them, and
-    # pass 1 already tried every rung on their (finer) grey ladder, so
-    # nudging would only regenerate the same already-rejected candidates.
+    # small hue nudge layered on, only reached when pass 1 fell short. Uses
+    # the ordinary ladder and `_variant`'s continuous ramp for every seed —
+    # for a low-saturation seed this is safe (not a hue-manufacturing
+    # regression) because the ramp keeps the saturation delta and floor
+    # small there regardless of the hue nudge requested.
     if len(result) < count:
         for nudge_index in range(len(_HUE_NUDGE_DEGREES)):
             for seed in seeds:
-                _, seed_l, seed_s = _hls(seed)
-                if _is_achromatic(seed_s):
-                    continue
+                seed_l = _lightness(seed)
                 for sat_step, rung_index in enumerate(_rungs_by_proximity(seed_l)):
                     if len(result) >= count:
                         break

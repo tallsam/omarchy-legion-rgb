@@ -319,14 +319,27 @@ For a theme missing some or all of the named palette, `synthesize()` instead:
    with nothing else to draw from); in practice this triggers for well
    under 1% of realistic single-anchor themes.
 
-An achromatic anchor (grey — `#808080`, `muted` on a monochrome theme, ...)
-is a special case, not just a low-saturation edge of the tonal path: hue is
-mathematically undefined at zero saturation, and `colorsys` returning `0.0`
-for it does not mean the colour is red. Treating that `0.0` as real and then
-applying the usual saturation floor would manufacture an actual red from a
-grey theme — so an anchor with saturation below
-`ACHROMATIC_SATURATION_EPSILON` (0.05) instead synthesises further greys, on
-a dedicated finer lightness ladder, varying lightness only.
+A synthesised variant's saturation is never floored to a flat constant —
+that would let a seed's own saturation stop mattering below the floor,
+which is exactly what used to make two real, visually-identical 8-bit
+colours one RGB unit apart (`(118,118,130)` S=0.0484 vs. `(118,118,131)`
+S=0.0522) synthesise a pure grey ladder and a fully-saturated blue ladder
+respectively. Instead, `_saturation_floor()` ramps linearly from the seed's
+own saturation (0 at S=0 — a grey anchor's variants stay grey, since hue is
+mathematically undefined at zero saturation and `colorsys` returning `0.0`
+for it does not mean the colour is red) up to `MIN_SATURATION` once the
+seed reaches `SATURATION_RAMP_END` (0.10) — so a barely-chromatic anchor
+gets barely-chromatic variants, and only a meaningfully chromatic one gets
+the full floor. Below `SATURATION_RAMP_END`, chroma-based separation is
+inherently weak, so those variants draw from a dedicated, finer lightness
+ladder (16 rungs vs. the ordinary path's 6) — a numerical safeguard against
+losing rungs to the distinctness check, not a colour one; every seed, in or
+out of that zone, goes through the exact same continuous saturation
+formula. A single very-low-saturation anchor with nothing else to draw
+from has only lightness to separate colours on, so `synthesize()` can
+legitimately return fewer than `count` colours rather than manufacturing
+saturated ones with no connection to the theme — not a live concern today,
+since every call site asks for exactly 6.
 
 The goal is "recognisably the theme, with visible variation", not maximum
 pairwise distance — a khaki theme's keyboard should read as shades of
