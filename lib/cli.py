@@ -5,7 +5,7 @@ import json
 import sys
 from contextlib import contextmanager
 
-from . import config, render, spectrum, theme
+from . import config, layout, render, spectrum, theme
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -105,6 +105,8 @@ def main(argv=None, home=None, device_factory=None) -> int:
             file=sys.stderr,
         )
         return EXIT_NO_DEVICE
+    except layout.UnknownKeycodeError:
+        raise  # implementation invariant, not user error — must not be masked
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE

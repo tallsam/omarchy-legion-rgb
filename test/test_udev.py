@@ -37,3 +37,21 @@ def test_install_copies_the_rule_and_reloads_udev(tmp_path):
     assert any("install" in c for c in commands)
     assert any("udevadm control --reload-rules" in c for c in commands)
     assert any("udevadm trigger" in c for c in commands)
+
+
+def test_install_stops_and_returns_the_code_when_a_step_fails(tmp_path):
+    calls = []
+
+    def failing_runner(cmd, **kwargs):
+        calls.append(cmd)
+
+        class Result:
+            returncode = 1
+
+        return Result()
+
+    source = tmp_path / "src.rules"
+    source.write_text(udev.rule_text())
+    result = udev.install(runner=failing_runner, source=source, target_dir=tmp_path / "rules.d")
+    assert result == 1
+    assert len(calls) == 1

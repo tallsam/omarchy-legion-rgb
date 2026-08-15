@@ -2,7 +2,7 @@ import json
 from contextlib import contextmanager
 
 import pytest
-from lib import cli, config, spectrum
+from lib import cli, config, layout, spectrum
 from conftest import FakeIo
 
 THEME = '''mode = "dark"
@@ -128,3 +128,14 @@ def test_effect_subcommand_with_speed_persists_both(home, recorder):
     loaded = config.load(home=home)
     assert loaded["effect"] == "ripple"
     assert loaded["speed"] == 3
+
+
+def test_apply_lets_an_unknown_keycode_error_propagate(home, recorder, monkeypatch):
+    io, factory = recorder
+
+    def explode(values, colors):
+        raise layout.UnknownKeycodeError("refusing to emit unverified keycodes: 0xff")
+
+    monkeypatch.setattr(cli.render, "build", explode)
+    with pytest.raises(layout.UnknownKeycodeError):
+        cli.main(["apply"], home=home, device_factory=factory)
