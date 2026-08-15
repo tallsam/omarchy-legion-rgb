@@ -6,8 +6,14 @@ sudo to prompt in. Pass elevate="pkexec" for the GUI-triggered case instead
 — e.g. the notification action `setup`/`lib/notify.py` sends when the
 device isn't writable, which has no terminal to prompt in and needs
 pkexec's own graphical prompt.
+
+All three steps (copy the rule, reload udev, trigger it) run inside one
+`sh -c` script under a single elevate invocation, so `install-udev` (or its
+`--pkexec` notification action) prompts for a password/graphical auth
+exactly once instead of once per step.
 """
 
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -33,13 +39,15 @@ def install(
 ) -> int:
     src = Path(source) if source else Path(__file__).resolve().parent.parent / "udev" / RULE_NAME
     dest_dir = Path(target_dir) if target_dir else RULES_DIR
-    steps = [
-        [elevate, "install", "-m644", str(src), str(dest_dir / RULE_NAME)],
-        [elevate, "udevadm", "control", "--reload-rules"],
-        [elevate, "udevadm", "trigger", "-s", "hidraw"],
-    ]
-    for step in steps:
-        result = runner(step)
-        if result.returncode != 0:
-            return result.returncode
-    return 0
+    dest = dest_dir / RULE_NAME
+    # `&&`-chained so a failing step (e.g. `install` if the source is
+    # missing) stops the rest of the sequence, the same guarantee the old
+    # three-separate-calls version had — just inside one privileged shell
+    # instead of three separate privileged invocations.
+    script = " && ".join([
+        f"install -m644 {shlex.quote(str(src))} {shlex.quote(str(dest))}",
+        "udevadm control --reload-rules",
+        "udevadm trigger -s hidraw",
+    ])
+    result = runner([elevate, "sh", "-c", script])
+    return result.returncode

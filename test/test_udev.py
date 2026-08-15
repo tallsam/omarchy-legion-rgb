@@ -39,6 +39,30 @@ def test_install_copies_the_rule_and_reloads_udev(tmp_path):
     assert any("udevadm trigger" in c for c in commands)
 
 
+def test_install_runs_a_single_privileged_invocation(tmp_path):
+    # A user running `install-udev --pkexec` should see one password prompt,
+    # not one per step — so all three steps must go through a single
+    # runner() call.
+    runner = FakeRunner()
+    source = tmp_path / "src.rules"
+    source.write_text(udev.rule_text())
+    udev.install(runner=runner, source=source, target_dir=tmp_path / "rules.d")
+    assert len(runner.calls) == 1
+
+
+def test_install_chains_steps_so_a_failing_step_stops_the_rest(tmp_path):
+    # The three steps live inside one shell script joined with `&&`, so a
+    # failing `install` never lets `udevadm` run, even though from Python's
+    # side it's a single subprocess call.
+    runner = FakeRunner()
+    source = tmp_path / "src.rules"
+    source.write_text(udev.rule_text())
+    udev.install(runner=runner, source=source, target_dir=tmp_path / "rules.d")
+    script = runner.calls[0][-1]
+    assert script.count("&&") == 2
+    assert script.index("install") < script.index("--reload-rules") < script.index("trigger")
+
+
 def test_install_stops_and_returns_the_code_when_a_step_fails(tmp_path):
     calls = []
 
@@ -67,12 +91,13 @@ def test_install_defaults_to_sudo(tmp_path):
 
 def test_install_uses_pkexec_when_selected():
     # GUI-triggered path (from a notification action): no terminal for sudo
-    # to prompt in, so pkexec's own graphical prompt is used instead.
+    # to prompt in, so pkexec's own graphical prompt is used instead. Still
+    # exactly one privileged invocation, so exactly one graphical prompt.
     runner = FakeRunner()
     source_dir = Path("udev")
     udev.install(runner=runner, source=source_dir / udev.RULE_NAME, target_dir=Path("/tmp/unused"), elevate="pkexec")
-    assert len(runner.calls) == 3
-    assert all(cmd[0] == "pkexec" for cmd in runner.calls)
+    assert len(runner.calls) == 1
+    assert runner.calls[0][0] == "pkexec"
     commands = [" ".join(c) for c in runner.calls]
     assert any("install" in c for c in commands)
     assert any("udevadm control --reload-rules" in c for c in commands)
