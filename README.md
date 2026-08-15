@@ -1,0 +1,322 @@
+# Legion RGB
+
+An Omarchy plugin that drives the keyboard and front-strip lighting on a
+Lenovo Legion Pro 7 16IRX8, following the active Omarchy theme automatically
+and offering a picker for manual control.
+
+There is no daemon. The plugin owns a dedicated hardware profile slot, so the
+controller itself holds the lighting state between invocations — a CLI call
+writes it once and the keyboard keeps showing it until the next call, a theme
+change, or a reboot.
+
+## Verified hardware
+
+Everything below was read off this specific machine, not assumed from a
+datasheet:
+
+| Fact | Value |
+| --- | --- |
+| Machine | Lenovo Legion Pro 7 16IRX8 |
+| Controller | ITE 8258, USB `048d:c988`, exposed at `/dev/hidraw0` |
+| Keyboard LEDs | 101, keycodes `0x0001`–`0x00a7` |
+| Front strip LEDs | 6, keycodes `0x01f5`–`0x01fa` |
+| Lid logo | **none on this model.** Keycode `0x05dd` is accepted by the controller but stays dark — there is no logo LED to light. |
+| Hardware profile slots | 7, cycled on the keyboard with Fn+Space |
+
+Two behaviours were discovered the hard way and are treated as hard
+constraints throughout the code, not just documentation:
+
+- **The controller does not reject unknown keycodes.** Sending one outside
+  the verified set does not error — it bleeds colour across the whole
+  keyboard surface instead. `lib/layout.py` keeps the only two verified
+  keycode tables (keyboard, strip) and `layout.validate()` refuses anything
+  else before it can reach the device. Every effect-building path in
+  `lib/render.py` and `lib/spectrum.py` goes through it.
+- **Effect writes land in whichever profile slot is currently selected**,
+  and slot switches are not synchronous — writing immediately after
+  selecting a slot was observed landing in the *previous* slot. See
+  [Slot ownership](#slot-ownership-why-the-plugin-only-touches-slot-7) below.
+
+`lenovolegionlinux` may also be installed on this machine; it is unrelated to
+this plugin. It exposes `platform::ylogo` and `platform::ioport`, neither of
+which does anything for the keyboard controller this plugin talks to.
+
+## Slot ownership: why the plugin only touches slot 7
+
+The keyboard has 7 hardware profile slots, cycled by Fn+Space independently
+of any software running. **The plugin owns slot 7 and only slot 7** — every
+write goes through `legion-rgb.json`'s `profile` field, which defaults to
+`7` and is validated to stay in `1`–`7`, but nothing in normal operation
+ever changes it away from `7`.
+
+This matters because slots 1–6 are the user's own saved profiles, and a
+stray write silently destroys whichever one is currently selected — there is
+no confirmation, no undo, and no way to tell from the hardware afterwards
+that anything was overwritten. This happened during development: an early,
+less careful version of the apply path overwrote slot 2 and the profile that
+had been there was not recoverable from any capture taken before.
+
+Guarded by:
+
+- `select_profile()` in `lib/spectrum.py` validates the profile number is
+  `1`–`7` and sleeps 200ms after switching before any write, because the
+  switch is not synchronous.
+- `config.validate()` in `lib/config.py` rejects a `profile` value outside
+  `1`–`7`.
+- Nothing in the CLI, hooks, or QML ever passes a profile other than the
+  configured one. If you want the plugin to use a different slot, edit
+  `profile` in `~/.config/omarchy/legion-rgb.json` — but do it deliberately,
+  and expect whatever was in that slot to be gone afterwards.
+
+## Install
+
+The plugin lives in this repository and is used by Omarchy through a symlink
+into its plugin directory — edits here take effect without reinstalling.
+
+```bash
+# 1. Symlink the plugin into place
+ln -s "$(pwd)" ~/.config/omarchy/plugins/sam.legion-rgb
+
+# 2. Grant the logged-in user access to the hidraw device
+./bin/omarchy-legion-rgb install-udev
+
+# 3. Install the theme-change and boot hooks
+./bin/omarchy-legion-rgb-install-hooks
+
+# 4. Add the picker to the Omarchy menu (Style > Legion RGB)
+./bin/omarchy-legion-rgb-menu-install
+
+# 5. Enable the plugin
+omarchy-shell shell toggle sam.legion-rgb
+```
+
+Each step is idempotent — rerunning any of them is safe and leaves exactly
+one copy of whatever it installs. Each also has a `--remove`/`--uninstall`
+counterpart for `install-hooks` and `menu-install`; the udev rule is removed
+with `sudo rm /etc/udev/rules.d/99-legion-spectrum.rules`.
+
+### The bar widget will be placed automatically
+
+`manifest.json` declares `"kinds": ["overlay", "bar-widget"]`. Enabling any
+plugin that declares a `bar-widget` kind causes Omarchy to add it to the
+user's bar automatically — this is standard Omarchy behaviour for that
+plugin kind, and **there is no supported flag to opt out of it**. Enabling
+this plugin will therefore put a small tinted keyboard-icon indicator in
+your bar showing the current mode; clicking it opens the picker.
+
+If you don't want it there, remove it the same way you'd remove any other
+bar module: open the bar's own configuration (or `omarchy-shell shell`
+config) and remove the `sam.legion-rgb` module from the bar's widget list.
+Removing the widget does not disable the plugin — the theme-following
+behaviour, hooks, and CLI keep working; only the bar indicator goes away.
+
+## CLI reference
+
+`bin/omarchy-legion-rgb` is the only thing that talks to the device. Hooks
+and QML both shell out to it rather than touching `/dev/hidraw0` directly,
+so everything keeps working when Quickshell isn't running — which is the
+case at boot, before the shell has started.
+
+```
+omarchy-legion-rgb apply                    write the current config to the hardware
+omarchy-legion-rgb status                   print resolved config and theme accent as JSON
+omarchy-legion-rgb mode <name>               accent | layered | palette | effect
+omarchy-legion-rgb color <#rrggbb|clear>     set or clear the manual colour override
+omarchy-legion-rgb brightness <0-9>          set brightness
+omarchy-legion-rgb effect <name> [speed]     set the effect used by `effect` mode; speed 0-4
+omarchy-legion-rgb install-udev              install the hidraw access rule (uses sudo)
+```
+
+`mode`, `color`, `brightness`, and `effect` update
+`~/.config/omarchy/legion-rgb.json` and then apply immediately — there is no
+separate "save" step. `status` and `apply` do not modify the config.
+
+Exit codes: `0` success, `2` bad usage or invalid value, `3` no controller
+found or `/dev/hidraw0` not writable.
+
+## The four modes
+
+All four modes are a single hardware effect write (`0xCB`); `effect` mode is
+animated by the controller itself once written, so no mode has an ongoing
+runtime cost — nothing needs to keep running after `apply` returns.
+
+| Mode | Keyboard | Front strip |
+| --- | --- | --- |
+| `accent` | theme accent, solid | theme accent, solid |
+| `layered` | theme accent, solid | theme `muted` colour (dim), solid |
+| `palette` | named theme colours banded across key regions (function/number/upper/home/lower/modifier) | theme accent, solid |
+| `effect` | one of the controller's animated effects (`color-pulse`, `color-wave`, `smooth`, `rain`, `ripple`, `rainbow-wave`), coloured with the theme accent | same effect, same colour |
+
+Setting `color <#rrggbb>` pins an explicit colour that replaces the theme
+accent in whichever mode is active, without changing the mode itself.
+`color clear` reverts to following the theme.
+
+**Why `palette` uses keycode bands instead of a physical row/column map.**
+The controller's key-map query (`0xC5`) was expected to return the physical
+layout, but it returns a stale buffer on repeated reads — confirmed twice,
+once during the initial hardware spike and again by `tools/probe-keymap.py`,
+which retried with settling delays and a double-read agreement check and
+still got byte-identical data for all but one row, covering only 36 of the
+101 verified keycodes. That's not enough to build a reliable physical map,
+so `palette` mode instead groups keycodes into six numeric bands
+(`lib/layout.py: _BANDS`). Keycodes run roughly row-major on this
+controller, so the bands approximate physical rows without depending on the
+unreliable read.
+
+## Theme colour source
+
+Theme colours are read from
+`~/.local/state/omarchy/current/theme/colors.toml`, the Omarchy 4 path,
+falling back to `~/.config/omarchy/current/theme/colors.toml` (`theme.py:
+colors_path()`).
+
+This fallback matters on a machine upgraded from an older Omarchy: Omarchy 4
+moved theme state to `~/.local/state/omarchy/`, but the old
+`~/.config/omarchy/current/theme/` directory can still exist, populated with
+generated per-app config files and **no `colors.toml`**. A hook or script
+written against only the documented v4 path finds nothing there and would
+fail silently on such a machine. The v4-then-v3 path order was confirmed by
+reading `currentThemePath` in `/usr/share/omarchy/shell/Commons/Color.qml`.
+
+Relevant keys read from `colors.toml`: `accent` and `muted` (used by
+`layered` mode for the strip), plus the named palette (`red`, `yellow`,
+`green`, `cyan`, `blue`, `magenta`) used by `palette` mode. A theme missing a
+key falls back to a sane default rather than erroring — see `theme.rgb()`.
+
+## Configuration
+
+`~/.config/omarchy/legion-rgb.json`, written by both the CLI and the QML
+picker so the two stay consistent:
+
+```json
+{
+  "enabled": true,
+  "followTheme": true,
+  "mode": "accent",
+  "effect": "color-pulse",
+  "speed": 2,
+  "brightness": 9,
+  "override": null,
+  "profile": 7
+}
+```
+
+Stored outside `shell.json` deliberately: the post-boot hook must be able to
+read it before the Quickshell process exists.
+
+## Lifecycle
+
+| Trigger | Hook | Action |
+| --- | --- | --- |
+| Theme change | `~/.config/omarchy/hooks/theme-set.d/50-legion-rgb.sh` | re-applies the current mode with the new theme colours, only if `followTheme` is true |
+| Desktop start | `~/.config/omarchy/hooks/post-boot.d/50-legion-rgb.sh` | re-asserts slot 7, brightness, and effect |
+
+Both hooks are written to never abort the hook chain: `apply`'s stdout and
+stderr are discarded and its exit code is ignored (`|| true`), and each hook
+exits `0` even if the plugin directory doesn't exist or `apply` fails,
+because lighting is cosmetic and must never block a theme change or a boot.
+
+Resume-from-suspend is not handled by a dedicated hook. The controller is
+expected to retain its state across suspend, the same way it does across
+Quickshell restarts — this is unverified on real hardware; see
+`test/hardware-checklist.md`. If lighting is lost after resume, add a
+systemd sleep hook that calls `omarchy-legion-rgb apply`.
+
+## Troubleshooting
+
+### `/dev/hidraw0 is not writable` (exit code 3)
+
+This means the udev rule either isn't installed or hasn't applied yet.
+
+1. Confirm the controller is present:
+   ```bash
+   lsusb | grep 048d:c988
+   ```
+   If nothing prints, this isn't the right machine for this plugin —
+   `layout.py` is specific to the 16IRX8's verified keycodes and refusing to
+   guess on other hardware is deliberate.
+
+2. Install the rule and reload udev:
+   ```bash
+   ./bin/omarchy-legion-rgb install-udev
+   ```
+   This runs `sudo install`, `sudo udevadm control --reload-rules`, and
+   `sudo udevadm trigger -s hidraw`, so it will prompt for a password.
+
+3. Check the device permissions directly:
+   ```bash
+   ls -l /dev/hidraw0
+   ```
+   It should read `crw-rw---- root input`. If the group is something other
+   than `input`, or the rule file is missing from
+   `/etc/udev/rules.d/99-legion-spectrum.rules`, re-run `install-udev`.
+
+4. Confirm your user is in the `input` group (`groups`) and that you've
+   logged in since being added to it — group membership from `usermod` only
+   takes effect on the next login session.
+
+5. If the rule is installed and the permissions look right but the command
+   still fails, unplug/replug is not applicable (the controller is internal)
+   — try `sudo udevadm trigger -s hidraw` again, or as a last resort reboot
+   so the rule is applied from a cold device state.
+
+### No `/dev/hidraw*` node matches at all
+
+`find_device_path()` in `lib/spectrum.py` looks for a hidraw node whose
+`uevent` mentions vendor `048D` and product `C988`, then double-checks its
+report descriptor for the vendor usage page. If no node matches, the
+keyboard controller either isn't this chip or the kernel `hid` driver hasn't
+bound to it — check `dmesg | grep -i hid` for anything relevant after boot.
+
+### `no colors.toml at ...` (exit code 2)
+
+Neither theme path exists yet. This is normal immediately after a fresh
+Omarchy install before any theme has been set — run `omarchy theme set
+<name>` once to populate
+`~/.local/state/omarchy/current/theme/colors.toml`, then retry. If a theme
+has been set and this still happens, check whether only the old
+`~/.config/omarchy/current/theme/` directory exists and is missing
+`colors.toml` — see [Theme colour source](#theme-colour-source).
+
+## Repository layout
+
+```
+manifest.json              plugin manifest — declares the overlay and bar-widget entry points
+LegionRgb.qml               picker overlay: mode, effect, brightness, override colour
+LegionRgbWidget.qml          bar indicator: shows current mode, tinted, opens the picker
+bin/                         CLI and installer scripts; only bin/omarchy-legion-rgb touches the device
+lib/                          spectrum.py (protocol/device I/O), layout.py (verified keycodes),
+                              theme.py (colors.toml), render.py (config+theme -> effect bytes),
+                              config.py, cli.py, udev.py
+hooks/theme-set               re-applies lighting on theme change
+hooks/post-boot                re-applies lighting on desktop start
+udev/99-legion-spectrum.rules  hidraw access rule, installed by install-udev
+tools/probe-keymap.py         the probe that established the 0xC5 stale-buffer behaviour
+test/                          pytest suite (device I/O behind a seam, no hardware needed) plus
+                                test_hooks.sh and hardware-checklist.md
+```
+
+## Testing
+
+```bash
+./venv/bin/python -m pytest    # unit tests — no hardware required
+./test/test_hooks.sh           # hook installer and never-abort behaviour
+```
+
+Device I/O sits behind a seam (`spectrum.HidIo` vs. an injectable backend),
+so the suite runs without the controller attached. What can't be unit
+tested — does a mode actually look right on the physical keyboard, does the
+front strip pick up `muted` correctly, does Fn+Space still cycle the user's
+own slots — is `test/hardware-checklist.md`, a short manual checklist run
+against real hardware.
+
+## Non-goals
+
+- Lid logo control — there is no logo LED on this model.
+- Audio-reactive or screen-mirroring effects (Aurora, opcode `0xA1`). The
+  opcode is defined in `lib/spectrum.py` but unused; supporting it would
+  require a daemon, which this design deliberately avoids.
+- Other Legion models. The keycode tables in `lib/layout.py` are specific to
+  the 16IRX8, and `find_device_path()` in `lib/spectrum.py` only matches
+  this exact vendor/product ID (`048d:c988`), so it fails closed
+  (`DeviceNotFound`) on unfamiliar hardware rather than guessing.
