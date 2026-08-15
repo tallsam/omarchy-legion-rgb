@@ -100,8 +100,7 @@ def test_install_returns_a_distinct_code_instead_of_raising_when_elevate_is_miss
     source = tmp_path / "src.rules"
     source.write_text(udev.rule_text())
     result = udev.install(runner=missing_binary_runner, source=source, target_dir=tmp_path / "rules.d", elevate="pkexec")
-    assert result != 0
-    assert result != -1
+    assert result == 127
 
 
 def test_install_uses_pkexec_when_selected():

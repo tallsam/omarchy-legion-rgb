@@ -173,6 +173,21 @@ def test_setup_renotifies_if_the_device_becomes_unwritable_again_later(tmp_path)
     assert len(notify_calls) == 2
 
 
+def test_clear_notified_removes_the_marker_file(tmp_path):
+    marker = setup.notified_path(home=tmp_path)
+    marker.parent.mkdir(parents=True)
+    marker.write_text("1\n")
+    setup.clear_notified(home=tmp_path)
+    assert not marker.exists()
+
+
+def test_clear_notified_is_a_noop_when_no_marker_exists(tmp_path):
+    # Must not raise — the common case (device was already fine, or setup
+    # never ran) has no marker to remove.
+    setup.clear_notified(home=tmp_path)
+    assert not setup.notified_path(home=tmp_path).exists()
+
+
 def test_device_status_reports_absent_device():
     status = setup.device_status(find_device_path=lambda: None)
     assert status == {"present": False, "writable": False, "path": None}

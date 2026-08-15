@@ -205,18 +205,85 @@ def test_apply_lets_an_unknown_keycode_error_propagate(home, recorder, monkeypat
         cli.main(["apply"], home=home, device_factory=factory)
 
 
-def test_install_udev_subcommand_defaults_to_sudo(monkeypatch):
+def test_install_udev_subcommand_defaults_to_sudo(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(cli.udev, "install", lambda **kwargs: calls.append(kwargs) or 0)
-    assert cli.main(["install-udev"]) == 0
+    assert cli.main(["install-udev"], home=tmp_path) == 0
     assert calls == [{"elevate": "sudo"}]
 
 
-def test_install_udev_subcommand_pkexec_flag_selects_pkexec(monkeypatch):
+def test_install_udev_subcommand_pkexec_flag_selects_pkexec(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(cli.udev, "install", lambda **kwargs: calls.append(kwargs) or 0)
-    assert cli.main(["install-udev", "--pkexec"]) == 0
+    assert cli.main(["install-udev", "--pkexec"], home=tmp_path) == 0
     assert calls == [{"elevate": "pkexec"}]
+
+
+def test_install_udev_subcommand_clears_the_stale_notified_marker_on_success(tmp_path, monkeypatch):
+    # The notification's click action is exactly `install-udev --pkexec`
+    # (lib/notify.py), so a successful run here is the one place that
+    # actually resolves the problem the marker exists to avoid re-nagging
+    # about — this is where it must be cleared, not only inside setup.run(),
+    # since setup only ever auto-runs once and never observes the fix.
+    from lib import setup as setup_module
+
+    monkeypatch.setattr(cli.udev, "install", lambda **kwargs: 0)
+    marker = setup_module.notified_path(home=tmp_path)
+    marker.parent.mkdir(parents=True)
+    marker.write_text("1\n")
+
+    assert cli.main(["install-udev"], home=tmp_path) == 0
+    assert not marker.exists()
+
+
+def test_install_udev_subcommand_leaves_the_notified_marker_when_it_fails(tmp_path, monkeypatch):
+    from lib import setup as setup_module
+
+    monkeypatch.setattr(cli.udev, "install", lambda **kwargs: 1)
+    marker = setup_module.notified_path(home=tmp_path)
+    marker.parent.mkdir(parents=True)
+    marker.write_text("1\n")
+
+    assert cli.main(["install-udev"], home=tmp_path) == 1
+    assert marker.exists()  # still unresolved — don't silently drop the record
+
+
+def test_notified_marker_round_trip_after_install_udev_fixes_the_device(tmp_path, monkeypatch):
+    # The scenario the review flagged: notification sent while unwritable ->
+    # install-udev succeeds (the notification's own click action) -> marker
+    # cleared -> a later regression notifies again instead of staying silent.
+    from lib import setup as setup_module
+
+    class OkRunner:
+        def __call__(self, cmd, **kwargs):
+            class Result:
+                returncode = 0
+
+            return Result()
+
+    runner = OkRunner()
+    notify_calls = []
+
+    def fake_notifier(cli_path, runner=None):
+        notify_calls.append(cli_path)
+        return 0
+
+    setup_module.run(
+        runner=runner, home=tmp_path, find_device_path=lambda: "/dev/hidraw3",
+        access=lambda path, mode: False, notifier=fake_notifier,
+    )
+    assert len(notify_calls) == 1
+    assert setup_module.notified_path(home=tmp_path).exists()
+
+    monkeypatch.setattr(cli.udev, "install", lambda **kwargs: 0)
+    assert cli.main(["install-udev"], home=tmp_path) == 0
+    assert not setup_module.notified_path(home=tmp_path).exists()
+
+    setup_module.run(
+        runner=runner, home=tmp_path, find_device_path=lambda: "/dev/hidraw3",
+        access=lambda path, mode: False, notifier=fake_notifier,
+    )
+    assert len(notify_calls) == 2
 
 
 def test_setup_subcommand_prints_the_summary_and_returns_its_exit_code(capsys, monkeypatch):

@@ -69,7 +69,15 @@ def main(argv=None, home=None, device_factory=None) -> int:
         return EXIT_USAGE if exc.code is None else int(exc.code)
 
     if args.command == "install-udev":
-        return udev.install(elevate="pkexec" if args.pkexec else "sudo")
+        code = udev.install(elevate="pkexec" if args.pkexec else "sudo")
+        if code == 0:
+            # This is what actually resolves a "device not writable"
+            # problem — including via the notification's own click action
+            # (install-udev --pkexec) — so it's where the stale
+            # already-notified record must be cleared. See
+            # lib/setup.py: clear_notified().
+            setup.clear_notified(home=home)
+        return code
 
     if args.command == "setup":
         code, summary = setup.run(home=home)

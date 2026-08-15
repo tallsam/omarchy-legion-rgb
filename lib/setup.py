@@ -42,8 +42,23 @@ def marker_path(home: Path | None = None) -> Path:
     return (Path(home) if home else Path.home()) / MARKER_REL_PATH
 
 
-def _notified_path(home: Path | None = None) -> Path:
+def notified_path(home: Path | None = None) -> Path:
     return (Path(home) if home else Path.home()) / NOTIFIED_REL_PATH
+
+
+def clear_notified(home: Path | None = None) -> None:
+    """Clear the "already notified" record.
+
+    Called from wherever the not-writable problem actually gets resolved —
+    a successful `install-udev` (see lib/cli.py), which is what the
+    notification's own click action runs. `setup.run()`'s writable branch
+    also calls this, but in the real flow that branch is rarely what
+    observes the fix: `setup` only auto-runs once ever (marker-gated), so
+    by the time a user has clicked the notification and fixed the rule,
+    nothing calls `setup.run()` again to notice. Without this, a later
+    regression would find a stale marker and stay silent.
+    """
+    notified_path(home).unlink(missing_ok=True)
 
 
 def _run_script(name: str, runner, home: Path | None) -> int:
@@ -88,11 +103,11 @@ def run(
         "menu row: installed" if menu_rc == 0 else f"menu row: FAILED (exit {menu_rc})",
     ]
 
-    notified = _notified_path(home)
+    notified = notified_path(home)
     device = device_status(find_device_path, access)
     if device["present"] and device["writable"]:
         lines.append(f"device: {device['path']} present and writable")
-        notified.unlink(missing_ok=True)  # a future regression should notify again
+        clear_notified(home)  # a future regression should notify again
     elif device["present"]:
         already_notified = notified.exists()
         lines.append(
