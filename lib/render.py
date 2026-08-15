@@ -12,8 +12,7 @@ def base_color(values: dict, colors: dict) -> Color:
     """The colour a mode paints with: an explicit override, else theme accent."""
     override = values.get("override")
     if override:
-        text = str(override).lstrip("#")
-        return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))
+        return theme.parse_hex(str(override), "override")
     return theme.rgb(colors, "accent", fallback=(255, 255, 255))
 
 

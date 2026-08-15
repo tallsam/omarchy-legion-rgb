@@ -35,13 +35,21 @@ def load(path: Path | None = None) -> dict[str, str]:
         return tomllib.load(handle)
 
 
+def parse_hex(value: str, label: str) -> Color:
+    """Parse a hex color string to RGB tuple, with validation.
+
+    Raises ValueError if the hex string is malformed, naming both the label and value.
+    """
+    text = value.lstrip("#")
+    if len(text) != 6 or not all(c in "0123456789abcdefABCDEF" for c in text):
+        raise ValueError(f"theme color {label!r} has malformed hex: {value!r}")
+    return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))
+
+
 def rgb(colors: dict[str, str], key: str, fallback: Color | None = None) -> Color:
     value = colors.get(key)
     if value is None:
         if fallback is None:
             raise KeyError(f"theme has no colour named {key!r}")
         return fallback
-    text = value.lstrip("#")
-    if len(text) != 6 or not all(c in "0123456789abcdefABCDEF" for c in text):
-        raise ValueError(f"theme color {key!r} has malformed hex: {value!r}")
-    return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))
+    return parse_hex(value, key)

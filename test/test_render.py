@@ -71,3 +71,13 @@ def test_palette_mode_is_not_implemented_yet():
 def test_build_rejects_an_unknown_mode():
     with pytest.raises(ValueError, match="mode"):
         render.build(values(mode="disco"), COLORS)
+
+
+def test_base_color_rejects_3_digit_hex_override():
+    with pytest.raises(ValueError, match="override"):
+        render.base_color(values(override="#fff"), COLORS)
+
+
+def test_base_color_rejects_non_hex_override():
+    with pytest.raises(ValueError, match="override"):
+        render.base_color(values(override="red"), COLORS)
