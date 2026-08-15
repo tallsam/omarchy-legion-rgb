@@ -204,7 +204,7 @@ omarchy-legion-rgb status                   print resolved config and theme acce
 omarchy-legion-rgb mode <name>               accent | layered | palette | effect
 omarchy-legion-rgb color <#rrggbb|clear>     set or clear the manual colour override
 omarchy-legion-rgb brightness <0-9>          set brightness
-omarchy-legion-rgb effect <name> [speed]     set the effect used by `effect` mode; speed 0-4
+omarchy-legion-rgb effect <name> [speed]     set the effect used by `effect` mode (see the table below); speed 0-4
 omarchy-legion-rgb install-udev [--pkexec]   install the hidraw access rule (sudo, or pkexec for a GUI prompt)
 omarchy-legion-rgb setup                     idempotent first-run install: hooks, menu row, device check
 ```
@@ -217,9 +217,11 @@ Exit codes: `0` success, `2` bad usage or invalid value, `3` no controller
 found or `/dev/hidraw0` not writable.
 
 Two exceptions to that list: `install-udev` propagates whatever exit code the
-failing `sudo`/`pkexec install`/`udevadm` subprocess returned (see
-`lib/udev.py: install()`), which need not be `0`/`2`/`3` — e.g. `1` if a step
-fails. And an unverified keycode reaching the point where it would be
+single privileged `sh -c` invocation returned (see `lib/udev.py: install()`;
+it copies the rule, reloads udev, and triggers it in one `sudo`/`pkexec`
+call, `&&`-chained so a failing step stops the rest — one password prompt
+instead of three), which need not be `0`/`2`/`3` — e.g. `1` if a step fails.
+And an unverified keycode reaching the point where it would be
 written (`layout.UnknownKeycodeError`) is deliberately let through as an
 uncaught exception, exiting `1` with a Python traceback rather than a clean
 message — this is an implementation invariant violation, not a user-facing
@@ -243,11 +245,62 @@ runtime cost — nothing needs to keep running after `apply` returns.
 | `accent` | theme accent, solid | theme accent, solid |
 | `layered` | theme accent, solid | theme `muted` colour (dim), solid |
 | `palette` | named theme colours banded across key regions (function/number/upper/home/lower/modifier) | theme accent, solid |
-| `effect` | one of the controller's animated effects (`color-pulse`, `color-wave`, `smooth`, `rain`, `ripple`, `rainbow-wave`), coloured with the theme accent | same effect, same colour |
+| `effect` | one of the controller's animated effects (see below), cycling the theme's named palette | same effect, same colours |
 
 Setting `color <#rrggbb>` pins an explicit colour that replaces the theme
 accent in whichever mode is active, without changing the mode itself.
-`color clear` reverts to following the theme.
+`color clear` reverts to following the theme. In `effect` mode this also
+replaces the multi-colour palette below with that one pinned colour — an
+explicit override is a stronger signal than "look interesting," so it wins.
+
+### `effect` mode's colour source
+
+Most of the controller's animated effects are designed to cycle through
+several colours and look flat given only one — that used to be `effect`
+mode's whole problem: fade in, fade out, one colour. Unless `override` is
+set, `effect` mode now hands the controller the theme's full named palette —
+`red`, `yellow`, `green`, `cyan`, `blue`, `magenta`, in that order — instead
+of just the accent, via `theme.rgb(..., fallback=accent)` per colour so a
+theme missing some of those names still produces a full six-entry list
+rather than erroring (`lib/render.py: build()`). `accent`, `layered`, and
+`palette` modes are unchanged by this — they were already solid-colour
+modes and stay that way.
+
+### Effect types
+
+`omarchy-legion-rgb effect <name>` accepts any of:
+
+| Effect | Speed | Direction | Clockwise | Notes |
+| --- | --- | --- | --- | --- |
+| `screw-rainbow` | yes | | yes | |
+| `rainbow-wave` | yes | yes | | |
+| `color-change` | yes | | | |
+| `color-pulse` | yes | | | default |
+| `color-wave` | yes | yes | | |
+| `smooth` | yes | | | |
+| `rain` | yes | | | |
+| `ripple` | yes | | | |
+| `audio-bounce` | | | | **unverified — see below** |
+| `audio-ripple` | | | | **unverified — see below** |
+| `type` | yes | | | reactive: lights a key as you press it, not continuously animated |
+
+`speed` (`omarchy-legion-rgb effect <name> <0-4>`) only does anything for
+the effects marked yes above; `direction` and `clockwise` are supplied
+internally by `spectrum.effect_params()` with a fixed, valid value for the
+effects that read them (there is no user-facing setting for either — this
+change only stops an invalid `0` direction from reaching effects that
+require `1`-`4`, it does not add a way to pick "up" vs. "left").
+`static` (used by the three non-animated modes, not `effect` mode) is
+deliberately excluded from this list.
+
+**`audio-bounce` and `audio-ripple` are unverified.** The controller
+advertises them and `spectrum.EFFECTS` already had the opcodes, so they're
+exposed here rather than hidden — but they likely need an audio source
+configured on the controller (see `OP_AURORA_*` / `0xA1` in
+`lib/spectrum.py`, unused elsewhere in this plugin) that nothing in this
+codebase sets up, and nobody has confirmed on this hardware whether they do
+anything at all without one. Try them, but don't be surprised if they're
+inert.
 
 **Why `palette` uses keycode bands instead of a physical row/column map.**
 The controller's key-map query (`0xC5`) was expected to return the physical
@@ -355,12 +408,13 @@ This means the udev rule either isn't installed or hasn't applied yet.
    ```bash
    ./bin/omarchy-legion-rgb install-udev
    ```
-   This runs `sudo install`, `sudo udevadm control --reload-rules`, and
-   `sudo udevadm trigger -s hidraw`, so it will prompt for a password. If the
-   plugin already ran its first-load `setup` and found the device present
-   but not writable, it will have sent a desktop notification instead —
-   clicking it does the same thing via `install-udev --pkexec`, prompting
-   graphically rather than needing a terminal.
+   This runs `install`, `udevadm control --reload-rules`, and `udevadm
+   trigger -s hidraw` as one `&&`-chained `sudo sh -c '...'` invocation, so
+   it prompts for a password once, not once per step. If the plugin already
+   ran its first-load `setup` and found the device present but not writable,
+   it will have sent a desktop notification instead — clicking it does the
+   same thing via `install-udev --pkexec`, prompting graphically once rather
+   than needing a terminal.
 
 3. Check the device permissions directly:
    ```bash
@@ -433,9 +487,13 @@ against real hardware.
 ## Non-goals
 
 - Lid logo control — there is no logo LED on this model.
-- Audio-reactive or screen-mirroring effects (Aurora, opcode `0xA1`). The
+- Screen-mirroring effects (Aurora bitmap streaming, opcode `0xA1`). The
   opcode is defined in `lib/spectrum.py` but unused; supporting it would
-  require a daemon, which this design deliberately avoids.
+  require a daemon, which this design deliberately avoids. (This is
+  unrelated to the `audio-bounce`/`audio-ripple` *effect types* selectable
+  via `effect` mode — those go through the ordinary `0xCB` effect write, not
+  Aurora, but are unverified for a different reason; see
+  [Effect types](#effect-types).)
 - Other Legion models. The keycode tables in `lib/layout.py` are specific to
   the 16IRX8, and `find_device_path()` in `lib/spectrum.py` only matches
   this exact vendor/product ID (`048d:c988`), so it fails closed
