@@ -124,7 +124,7 @@ Item {
     id: applyProc
     property string mode: ""
     command: ["bash", "-lc",
-      root.tool("omarchy-legion-rgb") + " mode " + applyProc.mode + " && " +
+      root.tool("omarchy-legion-rgb") + " mode " + Util.shellQuote(applyProc.mode) + " && " +
       root.tool("omarchy-legion-rgb") + " apply"]
     onExited: {
       root.currentMode = applyProc.mode

@@ -13,14 +13,19 @@ import qs.Ui
 // Bar widgets are instantiated as bare components — the host injects `bar`,
 // `moduleName`, and `settings` (see plugins/bar/Bar.qml's ModuleSlot.
 // injectProps), but never `manifest`, so manifest.__sourceDir isn't
-// available here the way it is in the overlay. Third-party plugins always
-// live at ~/.config/omarchy/plugins/<id>/ (see shell/README.md), and this
-// plugin's id is fixed, so that path is resolved directly instead.
+// available here the way it is in the overlay. Qt.resolvedUrl resolves
+// relative to this file's own location instead — the same mechanism
+// plugins/panels/clock/BarWidget.qml (Qt.resolvedUrl("Panel.qml")) and
+// plugins/agents/Panel.qml (Qt.resolvedUrl("assets/...")) use to find their
+// own install directory — so this works for any plugin id or install
+// location without hardcoding either. decodeURIComponent undoes any
+// percent-encoding (e.g. spaces) the URL form would otherwise leave in a
+// path destined for a shell command line.
 BarWidget {
   id: root
   moduleName: "sam.legion-rgb"
 
-  readonly property string pluginBin: Quickshell.env("HOME") + "/.config/omarchy/plugins/sam.legion-rgb/bin"
+  readonly property string pluginBin: decodeURIComponent(String(Qt.resolvedUrl("bin")).replace(/^file:\/\//, ""))
 
   function tool(name) {
     return "'" + (root.pluginBin + "/" + name).replace(/'/g, "'\\''") + "'"
@@ -29,7 +34,6 @@ BarWidget {
   property string mode: "accent"
   property color tint: root.bar ? root.bar.barForeground : Color.foreground
 
-  visible: true
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -65,7 +69,7 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: ""
+    text: "\uf11c"
     foreground: root.tint
     useActiveColor: false
     slotSize: Style.bar.statusSlot
