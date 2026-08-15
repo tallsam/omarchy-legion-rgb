@@ -15,6 +15,12 @@ def test_defaults_target_profile_7_and_follow_the_theme():
     assert config.DEFAULTS["override"] is None
 
 
+def test_defaults_leave_brightness_unmanaged():
+    # None means "leave the hardware's own brightness alone" — every apply
+    # used to stomp it to 9 (max); now that's opt-in only.
+    assert config.DEFAULTS["brightness"] is None
+
+
 def test_load_merges_partial_files_over_defaults(tmp_path):
     target = config.path(home=tmp_path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -142,6 +148,39 @@ def test_second_corruption_does_not_clobber_first_backup(tmp_path):
 def test_update_accepts_every_animated_effect(tmp_path):
     for name in spectrum.ANIMATED_EFFECTS:
         assert config.update(home=tmp_path, effect=name)["effect"] == name
+
+
+def test_update_accepts_none_brightness(tmp_path):
+    assert config.update(home=tmp_path, brightness=None)["brightness"] is None
+
+
+def test_update_accepts_an_in_range_brightness(tmp_path):
+    assert config.update(home=tmp_path, brightness=0)["brightness"] == 0
+    assert config.update(home=tmp_path, brightness=9)["brightness"] == 9
+
+
+def test_update_rejects_a_brightness_outside_0_to_9(tmp_path):
+    with pytest.raises(config.InvalidConfig, match="brightness"):
+        config.update(home=tmp_path, brightness=10)
+    with pytest.raises(config.InvalidConfig, match="brightness"):
+        config.update(home=tmp_path, brightness=-1)
+
+
+def test_update_rejects_a_bool_brightness(tmp_path):
+    # bool is a subclass of int in Python — {"brightness": true} must not
+    # sail through as brightness 1.
+    with pytest.raises(config.InvalidConfig, match="brightness"):
+        config.update(home=tmp_path, brightness=True)
+
+
+def test_update_rejects_a_float_brightness(tmp_path):
+    with pytest.raises(config.InvalidConfig, match="brightness"):
+        config.update(home=tmp_path, brightness=1.5)
+
+
+def test_update_rejects_a_string_brightness(tmp_path):
+    with pytest.raises(config.InvalidConfig, match="brightness"):
+        config.update(home=tmp_path, brightness="4")
 
 
 def test_validate_rejects_non_bool_enabled(tmp_path):

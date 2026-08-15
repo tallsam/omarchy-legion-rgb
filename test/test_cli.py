@@ -40,6 +40,10 @@ def test_mode_subcommand_rejects_an_unknown_mode(home, recorder, capsys):
 
 def test_apply_writes_to_the_configured_profile_only(home, recorder):
     io, factory = recorder
+    # Brightness is opt-in (see test_apply_leaves_brightness_untouched_by_default
+    # below) — configure one explicitly so this test can still exercise the
+    # write-ordering invariant.
+    config.update(home=home, brightness=4)
     cli.main(["apply"], home=home, device_factory=factory)
     effect_writes = [w for w in io.writes if w[1] == spectrum.OP_EFFECT_CHANGE]
     assert len(effect_writes) == 1
@@ -54,6 +58,40 @@ def test_apply_writes_to_the_configured_profile_only(home, recorder):
         i for i, (_, data) in enumerate(io.events) if data[1] == spectrum.OP_BRIGHTNESS
     )
     assert profile_change_index < brightness_index
+
+
+def test_apply_leaves_brightness_untouched_by_default(home, recorder):
+    # DEFAULTS["brightness"] is None ("not managed") — a plain apply must not
+    # write the brightness opcode (0xCE) at all, so it never stomps whatever
+    # level the user had set on the hardware itself.
+    io, factory = recorder
+    cli.main(["apply"], home=home, device_factory=factory)
+    assert not any(w[1] == spectrum.OP_BRIGHTNESS for w in io.writes)
+
+
+def test_apply_writes_brightness_when_explicitly_configured(home, recorder):
+    io, factory = recorder
+    config.update(home=home, brightness=4)
+    cli.main(["apply"], home=home, device_factory=factory)
+    assert any(w[1] == spectrum.OP_BRIGHTNESS and w[4] == 4 for w in io.writes)
+
+
+def test_brightness_auto_returns_control_to_the_hardware(home, recorder):
+    io, factory = recorder
+    cli.main(["brightness", "4"], home=home, device_factory=factory)
+    assert config.load(home=home)["brightness"] == 4
+    assert any(w[1] == spectrum.OP_BRIGHTNESS for w in io.writes)
+
+    io.writes.clear()
+    cli.main(["brightness", "auto"], home=home, device_factory=factory)
+    assert config.load(home=home)["brightness"] is None
+    assert not any(w[1] == spectrum.OP_BRIGHTNESS for w in io.writes)
+
+
+def test_brightness_subcommand_rejects_a_non_numeric_non_auto_value(home, recorder, capsys):
+    io, factory = recorder
+    assert cli.main(["brightness", "bogus"], home=home, device_factory=factory) == 2
+    assert "brightness" in capsys.readouterr().err
 
 
 def test_apply_makes_no_device_writes_when_render_build_fails(home, recorder, monkeypatch):

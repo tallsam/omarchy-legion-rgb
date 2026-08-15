@@ -22,7 +22,11 @@ def apply(values: dict, colors: dict, device) -> None:
     """Push the configured mode to the hardware."""
     effects = render.build(values, colors)  # pure; nothing has touched the device yet
     device.select_profile(values["profile"])  # own the slot before the first write
-    device.set_brightness(values["brightness"])
+    # brightness is opt-in: None ("not managed", the default) leaves whatever
+    # level the user already has on the hardware alone instead of stomping
+    # it to a default every apply.
+    if values["brightness"] is not None:
+        device.set_brightness(values["brightness"])
     device.write_effects(values["profile"], effects)
 
 
@@ -51,8 +55,10 @@ def _parser() -> argparse.ArgumentParser:
     color = sub.add_parser("color", help="set or clear the manual override")
     color.add_argument("value", help="#rrggbb, or 'clear'")
 
-    brightness = sub.add_parser("brightness", help="set brightness 0-9")
-    brightness.add_argument("value", type=int)
+    brightness = sub.add_parser(
+        "brightness", help="set brightness 0-9, or 'auto' to leave hardware brightness alone"
+    )
+    brightness.add_argument("value", help="0-9, or 'auto' to stop managing brightness")
 
     effect = sub.add_parser("effect", help="set the animated effect")
     effect.add_argument("value", choices=spectrum.ANIMATED_EFFECTS)
@@ -90,7 +96,17 @@ def main(argv=None, home=None, device_factory=None) -> int:
     elif args.command == "color":
         changes["override"] = None if args.value == "clear" else args.value
     elif args.command == "brightness":
-        changes["brightness"] = args.value
+        if args.value == "auto":
+            changes["brightness"] = None
+        else:
+            try:
+                changes["brightness"] = int(args.value)
+            except ValueError:
+                print(
+                    f"brightness must be an integer 0-9, or 'auto', got {args.value!r}",
+                    file=sys.stderr,
+                )
+                return EXIT_USAGE
     elif args.command == "effect":
         changes["effect"] = args.value
         if args.speed is not None:

@@ -20,7 +20,7 @@ DEFAULTS = {
     "mode": "accent",
     "effect": "color-pulse",
     "speed": 2,
-    "brightness": 9,
+    "brightness": None,  # None = leave the hardware's own brightness alone
     "override": None,
     "profile": 7,
 }
@@ -101,7 +101,11 @@ def validate(values: dict) -> dict:
             f"effect must be one of {', '.join(spectrum.ANIMATED_EFFECTS)}"
         )
     _int_in_range(values, "profile", 1, 7)
-    _int_in_range(values, "brightness", 0, 9)
+    # brightness is opt-in: None means "not managed", left untouched on
+    # apply — only validate the 0-9 range (and reject the bool-is-an-int
+    # trap via _int_in_range) when a level is actually configured.
+    if values.get("brightness") is not None:
+        _int_in_range(values, "brightness", 0, 9)
     _int_in_range(values, "speed", 0, 4)
     override = values.get("override")
     if override is not None and not _HEX.match(str(override)):

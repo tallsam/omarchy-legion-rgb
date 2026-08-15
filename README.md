@@ -163,9 +163,10 @@ Each is idempotent and has a `--remove`/`--uninstall` counterpart for
 plugin that declares a `bar-widget` kind causes Omarchy to add it to the
 user's bar automatically — this is standard Omarchy behaviour for that
 plugin kind, and **there is no supported flag to opt out of it**. Enabling
-this plugin (step 2 above) will therefore put a small tinted keyboard-icon
-indicator in your bar showing the current mode; clicking it opens the
-picker.
+this plugin (step 2 above) will therefore put a small keyboard-icon indicator
+in your bar showing the current mode; clicking it opens the picker. The icon
+uses the bar's own foreground colour, like the clock, network, and battery
+icons — it is deliberately not tinted to the lighting colour.
 
 If you don't want it there: Omarchy's plugin enable state has no per-kind
 granularity — `sam.legion-rgb` is either fully enabled (overlay picker and
@@ -184,9 +185,10 @@ invocation call the device library directly and never consult Quickshell's
 enabled-plugin state — disabling the Quickshell-side plugin only removes the
 picker and the bar widget, not the lighting itself.
 
-The bar widget itself is a read-only indicator: it shows the current mode
-(tinted with the current colour) and clicking it opens the picker. It has no
-settings of its own — mode, effect, brightness, and override colour are all
+The bar widget itself is a read-only indicator: it shows the current mode (in
+its tooltip; the glyph itself is the bar's plain foreground colour, matching
+the bar's other icons) and clicking it opens the picker. It has no settings
+of its own — mode, effect, brightness, and override colour are all
 configured through the picker or the CLI, never through the bar widget,
 because the CLI is the only writer of `legion-rgb.json` (see
 [Configuration](#configuration)).
@@ -203,7 +205,7 @@ omarchy-legion-rgb apply                    write the current config to the hard
 omarchy-legion-rgb status                   print resolved config and theme accent as JSON
 omarchy-legion-rgb mode <name>               accent | layered | palette | effect
 omarchy-legion-rgb color <#rrggbb|clear>     set or clear the manual colour override
-omarchy-legion-rgb brightness <0-9>          set brightness
+omarchy-legion-rgb brightness <0-9|auto>     set brightness, or 'auto' to stop managing it
 omarchy-legion-rgb effect <name> [speed]     set the effect used by `effect` mode (see the table below); speed 0-4
 omarchy-legion-rgb install-udev [--pkexec]   install the hidraw access rule (sudo, or pkexec for a GUI prompt)
 omarchy-legion-rgb setup                     idempotent first-run install: hooks, menu row, device check
@@ -350,7 +352,7 @@ can't drift out of sync with whatever the CLI would produce:
   "mode": "accent",
   "effect": "color-pulse",
   "speed": 2,
-  "brightness": 9,
+  "brightness": null,
   "override": null,
   "profile": 7
 }
@@ -359,12 +361,21 @@ can't drift out of sync with whatever the CLI would produce:
 Stored outside `shell.json` deliberately: the post-boot hook must be able to
 read it before the Quickshell process exists.
 
+**`brightness: null` means "not managed."** The plugin never touches the
+hardware's brightness level unless you explicitly set one — `apply` (and
+therefore every theme change, boot, and mode switch) leaves whatever
+brightness the keyboard already has alone. Run `omarchy-legion-rgb
+brightness <0-9>` to take over and pin a level; run `omarchy-legion-rgb
+brightness auto` to hand control back to the hardware (sets it back to
+`null`). `status`'s JSON reflects this directly — `"brightness": null` means
+unmanaged, a number means that level is asserted on every apply.
+
 ## Lifecycle
 
 | Trigger | Hook | Action |
 | --- | --- | --- |
 | Theme change | `~/.config/omarchy/hooks/theme-set.d/50-legion-rgb.sh` | re-applies the current mode with the new theme colours, only if `followTheme` is true |
-| Desktop start | `~/.config/omarchy/hooks/post-boot.d/50-legion-rgb.sh` | re-asserts slot 7, brightness, and effect |
+| Desktop start | `~/.config/omarchy/hooks/post-boot.d/50-legion-rgb.sh` | re-asserts slot 7 and effect; brightness only if a level is configured |
 | First plugin load | `LegionRgb.qml`, once (marker-gated) | runs `omarchy-legion-rgb setup`: installs the two hooks above, the menu row, and checks/notifies about device permission |
 
 Both hooks are written to never abort the hook chain: `apply`'s stdout and
@@ -456,7 +467,7 @@ has been set and this still happens, check whether only the old
 ```
 manifest.json              plugin manifest — declares the overlay and bar-widget entry points
 LegionRgb.qml               picker overlay: mode only (effect, brightness, override colour are CLI-only)
-LegionRgbWidget.qml          bar indicator: shows current mode, tinted, opens the picker
+LegionRgbWidget.qml          bar indicator: shows current mode in its tooltip, opens the picker
 bin/                         CLI and installer scripts; only bin/omarchy-legion-rgb touches the device
 lib/                          spectrum.py (protocol/device I/O), layout.py (verified keycodes),
                               theme.py (colors.toml), render.py (config+theme -> effect bytes),
