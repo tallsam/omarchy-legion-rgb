@@ -111,3 +111,113 @@ def parse_keycodes(response: bytes) -> list[int]:
     n_keys = response[off]
     off += 1
     return [struct.unpack_from("<H", response, off + 2 * i)[0] for i in range(n_keys)]
+
+
+import array
+import fcntl
+import glob
+import os
+import time
+
+MIN_PROFILE = 1
+MAX_PROFILE = 7
+
+_HIDIOCSFEATURE = lambda size: 0xC0004806 | (size << 16)  # noqa: E731
+_HIDIOCGFEATURE = lambda size: 0xC0004807 | (size << 16)  # noqa: E731
+
+
+class DeviceNotFound(RuntimeError):
+    """No Legion Spectrum controller present."""
+
+
+def find_device_path() -> str | None:
+    """Locate the hidraw node exposing the vendor 0xFF89 usage page."""
+    want_vid = f"{layout.VENDOR_ID:04X}"
+    want_pid = f"{layout.PRODUCT_ID:04X}"
+    for node in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        try:
+            with open(f"{node}/device/uevent") as handle:
+                uevent = handle.read().upper()
+            if want_vid not in uevent or want_pid not in uevent:
+                continue
+            with open(f"{node}/device/report_descriptor", "rb") as handle:
+                if b"\x06\x89\xff" in handle.read():
+                    return f"/dev/{os.path.basename(node)}"
+        except OSError:
+            continue
+    return None
+
+
+class HidIo:
+    """Real hidraw backend. Use as a context manager."""
+
+    def __init__(self, path: str | None = None):
+        self.path = path or find_device_path()
+        if not self.path:
+            raise DeviceNotFound(
+                f"no {layout.VENDOR_ID:04x}:{layout.PRODUCT_ID:04x} controller found"
+            )
+        self.fd: int | None = None
+
+    def __enter__(self) -> "HidIo":
+        try:
+            self.fd = os.open(self.path, os.O_RDWR)
+        except PermissionError as exc:
+            raise DeviceNotFound(
+                f"{self.path} is not writable — run 'omarchy-legion-rgb install-udev'"
+            ) from exc
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def set_feature(self, data: bytes) -> None:
+        buf = array.array("B", data)
+        fcntl.ioctl(self.fd, _HIDIOCSFEATURE(REPORT_SIZE), buf)
+
+    def get_feature(self) -> bytes:
+        buf = array.array("B", [REPORT_ID] + [0] * (REPORT_SIZE - 1))
+        fcntl.ioctl(self.fd, _HIDIOCGFEATURE(REPORT_SIZE), buf)
+        return bytes(buf)
+
+
+class Device:
+    """Protocol operations over an injectable I/O backend."""
+
+    def __init__(self, io, sleep=time.sleep):
+        self.io = io
+        self._sleep = sleep
+
+    def set_feature(self, data: bytes) -> None:
+        self.io.set_feature(data)
+
+    def get_feature(self) -> bytes:
+        return self.io.get_feature()
+
+    def query(self, op: int, payload: bytes = b"") -> bytes:
+        self.set_feature(request(op, payload))
+        return self.get_feature()
+
+    def read_effect(self) -> bytes:
+        return self.query(OP_EFFECT)
+
+    def current_profile(self) -> int:
+        return self.query(OP_PROFILE)[4]
+
+    def select_profile(self, profile: int) -> None:
+        self.set_feature(request(OP_PROFILE_CHANGE, bytes([profile])))
+        # The switch is not synchronous; writing immediately after it was
+        # observed landing in the previously selected slot.
+        self._sleep(0.2)
+
+    def set_brightness(self, level: int) -> None:
+        self.set_feature(request(OP_BRIGHTNESS, bytes([max(0, min(9, level))])))
+
+    def write_effects(self, profile: int, effects) -> None:
+        if not MIN_PROFILE <= profile <= MAX_PROFILE:
+            raise ValueError(f"profile must be {MIN_PROFILE}-{MAX_PROFILE}, got {profile}")
+        packet = build_effect_packet(profile, effects)
+        self.select_profile(profile)
+        self.set_feature(packet)
