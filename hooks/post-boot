@@ -1,0 +1,9 @@
+#!/bin/bash
+# Re-asserts profile, brightness and effect after the desktop starts.
+# Must never abort the hook chain — lighting is cosmetic.
+
+PLUGIN_DIR="$HOME/.config/omarchy/plugins/sam.legion-rgb"
+[[ -x "$PLUGIN_DIR/bin/omarchy-legion-rgb" ]] || exit 0
+
+"$PLUGIN_DIR/bin/omarchy-legion-rgb" apply >/dev/null 2>&1 || true
+exit 0

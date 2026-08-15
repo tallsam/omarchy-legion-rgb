@@ -1,0 +1,13 @@
+#!/bin/bash
+# Re-applies Legion keyboard lighting when the Omarchy theme changes.
+# Must never abort the hook chain — lighting is cosmetic.
+
+PLUGIN_DIR="$HOME/.config/omarchy/plugins/sam.legion-rgb"
+[[ -x "$PLUGIN_DIR/bin/omarchy-legion-rgb" ]] || exit 0
+
+followed=$("$PLUGIN_DIR/bin/omarchy-legion-rgb" status 2>/dev/null \
+  | grep -o '"followTheme": *[a-z]*' | grep -o '[a-z]*$')
+[[ "$followed" == "true" ]] || exit 0
+
+"$PLUGIN_DIR/bin/omarchy-legion-rgb" apply >/dev/null 2>&1 || true
+exit 0

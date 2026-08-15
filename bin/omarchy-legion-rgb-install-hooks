@@ -1,0 +1,29 @@
+#!/bin/bash
+# omarchy:summary=Install or remove the Legion RGB theme and boot hooks
+# omarchy:group=legion-rgb
+#
+# Idempotent: reinstalling overwrites the single copy rather than adding one.
+
+set -euo pipefail
+
+SRC="$(cd "$(dirname "$0")/.." && pwd)/hooks"
+HOOKS="$HOME/.config/omarchy/hooks"
+NAME="50-legion-rgb.sh"
+
+usage() { echo "Usage: omarchy-legion-rgb-install-hooks [--remove]"; }
+
+case "${1:-}" in
+  -h|--help) usage; exit 0 ;;
+  --remove|--uninstall)
+    rm -f "$HOOKS/theme-set.d/$NAME" "$HOOKS/post-boot.d/$NAME"
+    echo "Removed Legion RGB hooks."
+    exit 0
+    ;;
+esac
+
+for event in theme-set post-boot; do
+  mkdir -p "$HOOKS/$event.d"
+  install -m755 "$SRC/$event" "$HOOKS/$event.d/$NAME"
+done
+
+echo "Installed Legion RGB hooks into $HOOKS/{theme-set,post-boot}.d/$NAME"
