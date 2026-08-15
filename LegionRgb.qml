@@ -5,10 +5,12 @@ import QtQuick
 import qs.Commons
 import qs.Ui
 
-// Mode picker overlay for the Legion RGB plugin. Never talks to the device —
-// every state change goes through bin/omarchy-legion-rgb, so the CLI (and the
-// boot/theme hooks that call it directly) stays the single writer of the
-// hardware and of ~/.config/omarchy/legion-rgb.json.
+// Mode/effect picker overlay for the Legion RGB plugin: a single searchable
+// list offering the three static modes (accent, layered, palette) plus one
+// row per animated effect. Never talks to the device — every state change
+// goes through bin/omarchy-legion-rgb, so the CLI (and the boot/theme hooks
+// that call it directly) stays the single writer of the hardware and of
+// ~/.config/omarchy/legion-rgb.json.
 Item {
   id: root
 
@@ -44,14 +46,120 @@ Item {
 
   property bool opened: false
   property string currentMode: "accent"
+  property string currentEffect: ""
+  property string filterText: ""
   property int selectedIndex: 0
+  property bool cursorActive: false
 
-  readonly property var modes: [
-    { key: "accent",  label: "Accent",  detail: "Everything in the theme accent" },
-    { key: "layered", label: "Layered", detail: "Keys accent, strip muted" },
-    { key: "palette", label: "Palette", detail: "Theme colours across key regions" },
-    { key: "effect",  label: "Effect",  detail: "Animated, cycling the theme palette" }
-  ]
+  // The three static modes are fixed here — they're not device state, just
+  // the picker's own vocabulary. The animated effects are not: that list
+  // comes from `omarchy-legion-rgb status` (see statusProc below), which
+  // reads it straight off spectrum.ANIMATED_EFFECTS, so this file never
+  // keeps a second, driftable copy of the effect names. `effectMeta` below
+  // supplies presentation only (label/description) for names the CLI
+  // reports — it has no bearing on which effects exist or are selectable.
+  property var availableEffects: []
+
+  // Presentation only — human labels and short descriptions for effect
+  // names reported by the CLI. An effect name with no entry here still gets
+  // its own row (via titleCase()/a generic description in rowsForCurrentState()),
+  // so a future addition to spectrum.ANIMATED_EFFECTS shows up in the
+  // picker even before this table is updated for it.
+  readonly property var effectMeta: ({
+    "screw-rainbow": { label: "Screw Rainbow", detail: "Rainbow spiral spinning around the deck" },
+    "rainbow-wave":  { label: "Rainbow Wave",  detail: "Rainbow sweeping across the keyboard" },
+    "color-change":  { label: "Color Change",  detail: "Steps through the palette one colour at a time" },
+    "color-pulse":   { label: "Color Pulse",   detail: "Fades each palette colour in and out" },
+    "color-wave":    { label: "Color Wave",    detail: "Palette colours sweeping across the keyboard" },
+    "smooth":        { label: "Smooth",        detail: "Smooth cross-fade through the palette" },
+    "rain":          { label: "Rain",          detail: "Colour droplets falling across the keys" },
+    "ripple":        { label: "Ripple",        detail: "Ripples outward across the keys" },
+    "audio-bounce":  { label: "Audio Bounce",  detail: "Unverified — may need an audio source this plugin never configures" },
+    "audio-ripple":  { label: "Audio Ripple",  detail: "Unverified — may need an audio source this plugin never configures" },
+    "type":          { label: "Type",          detail: "Lights each key as you press it (reactive, not continuously animated)" }
+  })
+
+  function titleCase(name) {
+    return String(name).split("-").map(function(word) {
+      return word.length ? word[0].toUpperCase() + word.slice(1) : word
+    }).join(" ")
+  }
+
+  // The full row list: the three static modes, then one row per reported
+  // animated effect. Selecting a mode row sets that mode; selecting an
+  // effect row sets both the effect and the "effect" mode (see setEffect()).
+  // There is deliberately no standalone "effect" mode row — the named rows
+  // replace it entirely.
+  function rowsForCurrentState() {
+    var out = [
+      { key: "accent",  label: "Accent",  detail: "Everything in the theme accent", kind: "mode" },
+      { key: "layered", label: "Layered", detail: "Keys accent, strip muted", kind: "mode" },
+      { key: "palette", label: "Palette", detail: "Theme colours across key regions", kind: "mode" }
+    ]
+    for (var i = 0; i < root.availableEffects.length; i++) {
+      var name = root.availableEffects[i]
+      var meta = root.effectMeta[name]
+      out.push({
+        key: name,
+        label: meta ? meta.label : root.titleCase(name),
+        detail: meta ? meta.detail : "Animated effect",
+        kind: "effect"
+      })
+    }
+    return out
+  }
+
+  property var filtered: []
+
+  function rowIsCurrent(row) {
+    return row.kind === "effect"
+      ? (root.currentMode === "effect" && row.key === root.currentEffect)
+      : (root.currentMode === row.key)
+  }
+
+  // Rebuild the filtered row list from the latest status + filter text.
+  // Called after every status refresh and every filter edit — mirrors
+  // CursorStyle.qml's rebuildDisplay(), adapted to a list this file builds
+  // itself (rowsForCurrentState()) rather than one read line-by-line from a
+  // process.
+  function rebuildFiltered() {
+    var rows = root.rowsForCurrentState()
+    var needle = root.filterText.toLowerCase()
+    var out = []
+    for (var i = 0; i < rows.length; i++) {
+      if (!needle || rows[i].label.toLowerCase().indexOf(needle) !== -1)
+        out.push(rows[i])
+    }
+    root.filtered = out
+
+    if (out.length === 0) root.selectedIndex = 0
+    else if (root.selectedIndex >= out.length) root.selectedIndex = out.length - 1
+    else if (root.selectedIndex < 0) root.selectedIndex = 0
+    root.cursorActive = out.length > 0
+
+    Qt.callLater(function() {
+      // Guarded with typeof, not just out.length: this can run before
+      // resultList exists (confirmed live — the very first status refresh
+      // right after the picker's own component finishes loading can beat
+      // ListView's own construction) and an unguarded reference would throw
+      // a ReferenceError out of the delayed callback.
+      if (out.length > 0 && typeof resultList !== "undefined")
+        resultList.positionViewAtIndex(root.selectedIndex, ListView.Contain)
+    })
+  }
+
+  // Moves the cursor onto whichever row reflects the CLI's actual current
+  // state (not just "mode" — for mode "effect" that's the effect row, not a
+  // mode row, since there is no mode row for "effect" any more).
+  function selectCurrentRow() {
+    for (var i = 0; i < root.filtered.length; i++) {
+      if (root.rowIsCurrent(root.filtered[i])) {
+        root.selectedIndex = i
+        return
+      }
+    }
+    root.selectedIndex = 0
+  }
 
   // Shares the [menu] surface tokens — themes that style the menu also
   // style this picker.
@@ -66,13 +174,26 @@ Item {
   property string fontFamily: Style.font.menuFamily
   property int contentMargin: Style.spacing.panelPadding
   property int contentSpacing: Style.spacing.md
-  property int cardWidth: Math.min(Style.space(340), panel.width - Style.gapsOut * 2)
-  property int cardHeight: Math.min(Style.space(320), panel.height - Style.gapsOut * 2)
+  // Wide enough for the longer effect labels/descriptions and tall enough
+  // that a handful of rows are visible before the list needs to scroll —
+  // sized like CursorStyle.qml's picker, which faces the same "more rows
+  // than fit" problem.
+  property int cardWidth: Math.min(Style.space(360), panel.width - Style.gapsOut * 2)
+  property int cardHeight: Math.min(Style.space(420), panel.height - Style.gapsOut * 2)
   property int headerHeight: Math.max(Style.space(34), Style.font.title + Style.spacing.controlPaddingY * 2)
+  property int searchHeight: Math.max(Style.space(34), Style.font.title + Style.spacing.controlPaddingY * 2)
   property int rowHeight: Math.max(Style.space(46), Style.font.body + Style.spacing.controlPaddingY * 2)
 
   function open(payloadJson) {
     root.opened = true
+    root.filterText = ""
+    root.selectedIndex = 0
+    root.cursorActive = true
+    // Build the row list from whatever's already known (at minimum the
+    // three static modes, which need no CLI round-trip) so the picker isn't
+    // empty for the one frame before status comes back — reload() below
+    // still runs to pick up the effect list and current selection.
+    root.rebuildFiltered()
     root.reload()
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
@@ -96,23 +217,47 @@ Item {
     statusProc.running = true
   }
 
-  function indexForMode(mode) {
-    for (var i = 0; i < root.modes.length; i++)
-      if (root.modes[i].key === mode) return i
-    return 0
+  function select(delta) {
+    if (root.filtered.length === 0) return
+    root.selectedIndex = (root.selectedIndex + delta + root.filtered.length) % root.filtered.length
+    root.cursorActive = true
+    resultList.positionViewAtIndex(root.selectedIndex, ListView.Contain)
   }
 
-  function select(delta) {
-    root.selectedIndex = (root.selectedIndex + delta + root.modes.length) % root.modes.length
+  function setFilter(next) {
+    root.filterText = next
+    root.selectedIndex = 0
+    root.cursorActive = true
+    root.rebuildFiltered()
   }
 
   function activateIndex(index) {
-    if (index < 0 || index >= root.modes.length) return
-    root.setMode(root.modes[index].key)
+    if (index < 0 || index >= root.filtered.length) return
+    var row = root.filtered[index]
+    if (row.kind === "effect") root.setEffect(row.key)
+    else root.setMode(row.key)
   }
 
   function setMode(mode) {
-    applyProc.mode = mode
+    applyProc.targetMode = mode
+    applyProc.targetEffect = ""
+    applyProc.command = ["bash", "-lc",
+      root.tool("omarchy-legion-rgb") + " mode " + Util.shellQuote(mode) + " && " +
+      root.tool("omarchy-legion-rgb") + " apply"]
+    applyProc.running = true
+  }
+
+  // Setting an effect always switches the mode to "effect" too — there is
+  // no way to pick a named effect and stay in a static mode, and no
+  // standalone "effect" row that would apply whatever effect happened to
+  // already be stored (see the class comment above availableEffects).
+  function setEffect(effectName) {
+    applyProc.targetMode = "effect"
+    applyProc.targetEffect = effectName
+    applyProc.command = ["bash", "-lc",
+      root.tool("omarchy-legion-rgb") + " effect " + Util.shellQuote(effectName) + " && " +
+      root.tool("omarchy-legion-rgb") + " mode effect && " +
+      root.tool("omarchy-legion-rgb") + " apply"]
     applyProc.running = true
   }
 
@@ -124,10 +269,13 @@ Item {
       onStreamFinished: {
         try {
           var parsed = JSON.parse(text)
-          if (parsed.mode) {
-            root.currentMode = parsed.mode
-            root.selectedIndex = root.indexForMode(parsed.mode)
-          }
+          if (parsed.mode) root.currentMode = parsed.mode
+          if (parsed.effect) root.currentEffect = parsed.effect
+          // The effect row list comes from the CLI, not a copy kept here —
+          // see the comment on availableEffects above.
+          if (Array.isArray(parsed.effects)) root.availableEffects = parsed.effects
+          root.rebuildFiltered()
+          root.selectCurrentRow()
         } catch (e) {}
       }
     }
@@ -139,17 +287,19 @@ Item {
 
   Process {
     id: applyProc
-    property string mode: ""
-    command: ["bash", "-lc",
-      root.tool("omarchy-legion-rgb") + " mode " + Util.shellQuote(applyProc.mode) + " && " +
-      root.tool("omarchy-legion-rgb") + " apply"]
+    property string targetMode: ""
+    property string targetEffect: ""
     onExited: function(exitCode) {
       if (exitCode !== 0) {
-        root.notifyFailure("Failed to set mode to " + applyProc.mode + " (exit code " + exitCode + ")")
+        var what = applyProc.targetEffect
+          ? ("effect to " + applyProc.targetEffect)
+          : ("mode to " + applyProc.targetMode)
+        root.notifyFailure("Failed to set " + what + " (exit code " + exitCode + ")")
         return
       }
-      root.currentMode = applyProc.mode
-      root.selectedIndex = root.indexForMode(applyProc.mode)
+      root.currentMode = applyProc.targetMode
+      if (applyProc.targetEffect) root.currentEffect = applyProc.targetEffect
+      root.selectCurrentRow()
       root.dismiss()
     }
   }
@@ -194,7 +344,11 @@ Item {
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: function(event) {
           if (event.key === Qt.Key_Escape) {
-            root.dismiss()
+            if (root.filterText) root.setFilter("")
+            else root.dismiss()
+            event.accepted = true
+          } else if (Util.editsFilter(event, root.filterText)) {
+            root.setFilter(Util.editedFilter(event, root.filterText))
             event.accepted = true
           } else if (event.key === Qt.Key_Up) {
             root.select(-1)
@@ -202,8 +356,18 @@ Item {
           } else if (event.key === Qt.Key_Down) {
             root.select(1)
             event.accepted = true
+          } else if (event.key === Qt.Key_PageUp) {
+            root.select(-Math.max(1, Math.floor(resultList.height / root.rowHeight)))
+            event.accepted = true
+          } else if (event.key === Qt.Key_PageDown) {
+            root.select(Math.max(1, Math.floor(resultList.height / root.rowHeight)))
+            event.accepted = true
           } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            root.activateIndex(root.selectedIndex)
+            if (root.cursorActive) root.activateIndex(root.selectedIndex)
+            else if (root.filtered.length > 0) root.cursorActive = true
+            event.accepted = true
+          } else if (event.text && event.text.length === 1 && event.text.charCodeAt(0) >= 32 && event.text.charCodeAt(0) !== 127) {
+            root.setFilter(root.filterText + event.text)
             event.accepted = true
           }
         }
@@ -232,22 +396,54 @@ Item {
           }
         }
 
-        Column {
+        Rectangle {
           width: parent.width
-          spacing: Style.space(2)
+          height: root.searchHeight
+          radius: root.cornerRadius
+          color: "transparent"
 
-          Repeater {
-            model: root.modes
+          Text {
+            text: root.filterText || "Search modes and effects…"
+            color: root.foreground
+            opacity: root.filterText ? 1 : 0.58
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.title
+            elide: Text.ElideRight
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.left: parent.left
+            anchors.right: parent.right
+          }
+        }
 
-            Rectangle {
+        Item {
+          width: parent.width
+          height: parent.height - root.headerHeight - root.searchHeight - root.contentSpacing * 2
+
+          ListView {
+            id: resultList
+            anchors.fill: parent
+            model: root.filtered
+            clip: true
+            spacing: Style.space(2)
+            boundsBehavior: Flickable.StopAtBounds
+
+            delegate: Rectangle {
               id: rowDelegate
               required property int index
               required property var modelData
 
-              readonly property bool hasCursor: index === root.selectedIndex
-              readonly property bool isCurrent: modelData.key === root.currentMode
+              readonly property bool hasCursor: root.cursorActive && index === root.selectedIndex
+              readonly property bool isCurrent: root.rowIsCurrent(modelData)
 
-              width: parent.width
+              // ListView.view.width, not parent.width: a ListView delegate's
+              // `parent` is only set once the view actually reparents the
+              // item, which happens after this binding's first evaluation —
+              // parent.width reads null.width on that first pass (a real
+              // TypeError, confirmed live: every row rendered at 0 width
+              // until something else nudged a re-layout). ListView.view is
+              // assigned before delegate bindings run, so it's valid
+              // immediately.
+              width: ListView.view.width
               height: root.rowHeight
               radius: root.cornerRadius
               color: hasCursor ? root.selectedBackground : "transparent"
@@ -296,12 +492,32 @@ Item {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onContainsMouseChanged: if (containsMouse) root.selectedIndex = rowDelegate.index
+                onContainsMouseChanged: if (containsMouse) {
+                  root.cursorActive = true
+                  root.selectedIndex = rowDelegate.index
+                }
                 onClicked: {
+                  root.cursorActive = true
                   root.selectedIndex = rowDelegate.index
                   root.activateIndex(rowDelegate.index)
                 }
               }
+            }
+          }
+
+          Column {
+            anchors.centerIn: parent
+            spacing: Style.space(8)
+            visible: root.filtered.length === 0
+
+            Text {
+              text: "No matches for “" + root.filterText + "”"
+              color: root.foreground
+              opacity: 0.7
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.title
+              horizontalAlignment: Text.AlignHCenter
+              width: parent.width
             }
           }
         }

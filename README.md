@@ -193,6 +193,28 @@ configured through the picker or the CLI, never through the bar widget,
 because the CLI is the only writer of `legion-rgb.json` (see
 [Configuration](#configuration)).
 
+### The picker
+
+`LegionRgb.qml` offers a single searchable list, not mode-only: the three
+static modes (`accent`, `layered`, `palette`) plus one row per animated
+effect (see [Effect types](#effect-types)) — 14 rows in total, filterable by
+typing and navigable with the arrow/page keys, mirroring the
+`taxin.cursor-style` plugin's picker. Selecting a static-mode row behaves
+exactly as before; selecting a named effect row sets that effect **and**
+switches the mode to `effect` in one step (`omarchy-legion-rgb effect <name>
+&& omarchy-legion-rgb mode effect && omarchy-legion-rgb apply`) — there is no
+separate "Effect" row that applies whatever effect happens to already be
+stored, since a named row now covers that case. The checkmark tracks the
+effect actually selected when the stored mode is `effect`, not the `effect`
+mode itself.
+
+The row list comes from the CLI, not a copy hardcoded in the QML: `status`
+(see below) now includes an `effects` array taken straight from
+`spectrum.ANIMATED_EFFECTS`, so the picker can't silently drift out of sync
+with what the CLI actually accepts. `audio-bounce` and `audio-ripple` are
+labelled "Unverified" in the picker itself, not just in this document — see
+[Effect types](#effect-types) for why.
+
 ## CLI reference
 
 `bin/omarchy-legion-rgb` is the only thing that talks to the device. Hooks
@@ -202,7 +224,7 @@ case at boot, before the shell has started.
 
 ```
 omarchy-legion-rgb apply                    write the current config to the hardware
-omarchy-legion-rgb status                   print resolved config and theme accent as JSON
+omarchy-legion-rgb status                   print resolved config, theme accent, and the animated effect list as JSON
 omarchy-legion-rgb mode <name>               accent | layered | palette | effect
 omarchy-legion-rgb color <#rrggbb|clear>     set or clear the manual colour override
 omarchy-legion-rgb brightness <0-9|auto>     set brightness, or 'auto' to stop managing it
@@ -466,7 +488,7 @@ has been set and this still happens, check whether only the old
 
 ```
 manifest.json              plugin manifest — declares the overlay and bar-widget entry points
-LegionRgb.qml               picker overlay: mode only (effect, brightness, override colour are CLI-only)
+LegionRgb.qml               picker overlay: static modes + named animated effects (brightness, override colour are CLI-only)
 LegionRgbWidget.qml          bar indicator: shows current mode in its tooltip, opens the picker
 bin/                         CLI and installer scripts; only bin/omarchy-legion-rgb touches the device
 lib/                          spectrum.py (protocol/device I/O), layout.py (verified keycodes),

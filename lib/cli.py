@@ -125,7 +125,14 @@ def main(argv=None, home=None, device_factory=None) -> int:
         return EXIT_USAGE
 
     if args.command == "status":
-        print(json.dumps({**values, "accent": colors.get("accent")}, indent=2))
+        # "effects" is the canonical list of animated effect names, straight
+        # from spectrum.ANIMATED_EFFECTS — the QML picker reads it from here
+        # rather than keeping its own hardcoded copy that could silently
+        # drift out of sync.
+        print(json.dumps(
+            {**values, "accent": colors.get("accent"), "effects": list(spectrum.ANIMATED_EFFECTS)},
+            indent=2,
+        ))
         return EXIT_OK
 
     if not values["enabled"]:

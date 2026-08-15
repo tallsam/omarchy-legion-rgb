@@ -135,6 +135,17 @@ def test_status_prints_json(home, recorder, capsys):
     assert printed["accent"] == "#e68e0d"
 
 
+def test_status_includes_the_animated_effect_list(home, recorder, capsys):
+    # The QML picker offers one row per animated effect and must learn the
+    # set from the plugin rather than keeping its own hardcoded copy that
+    # could drift from spectrum.ANIMATED_EFFECTS — status is already fetched
+    # on every picker open/reload, so it's the natural place to publish it.
+    io, factory = recorder
+    assert cli.main(["status"], home=home, device_factory=factory) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["effects"] == list(spectrum.ANIMATED_EFFECTS)
+
+
 def test_missing_device_exits_3_with_a_helpful_message(home, capsys):
     def explode():
         raise spectrum.DeviceNotFound("no controller found")
