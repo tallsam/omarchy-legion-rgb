@@ -105,4 +105,7 @@ def main(argv=None, home=None, device_factory=None) -> int:
             file=sys.stderr,
         )
         return EXIT_NO_DEVICE
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
     return EXIT_OK

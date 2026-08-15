@@ -1,4 +1,6 @@
 import json
+from contextlib import contextmanager
+
 import pytest
 from lib import cli, config, spectrum
 from conftest import FakeIo
@@ -89,3 +91,40 @@ def test_help_flag_exits_0(capsys):
 def test_missing_subcommand_exits_2(capsys):
     assert cli.main([]) == 2
     capsys.readouterr()
+
+
+def test_apply_with_an_invalid_stored_profile_exits_2_instead_of_raising(home, recorder, capsys):
+    io, factory = recorder
+    target = config.path(home=home)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({**config.DEFAULTS, "profile": 99}))
+    assert cli.main(["apply"], home=home, device_factory=factory) == 2
+    assert "profile" in capsys.readouterr().err
+
+
+def test_apply_works_through_a_context_manager_device_factory(home):
+    io = FakeIo()
+    device = spectrum.Device(io, sleep=lambda _: None)
+
+    @contextmanager
+    def factory():
+        yield device
+
+    assert cli.main(["apply"], home=home, device_factory=factory) == 0
+    effect_writes = [w for w in io.writes if w[1] == spectrum.OP_EFFECT_CHANGE]
+    assert len(effect_writes) == 1
+    assert effect_writes[0][4] == 7
+
+
+def test_effect_subcommand_persists_the_effect_name(home, recorder):
+    io, factory = recorder
+    assert cli.main(["effect", "ripple"], home=home, device_factory=factory) == 0
+    assert config.load(home=home)["effect"] == "ripple"
+
+
+def test_effect_subcommand_with_speed_persists_both(home, recorder):
+    io, factory = recorder
+    assert cli.main(["effect", "ripple", "3"], home=home, device_factory=factory) == 0
+    loaded = config.load(home=home)
+    assert loaded["effect"] == "ripple"
+    assert loaded["speed"] == 3
