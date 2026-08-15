@@ -53,7 +53,7 @@ def main(argv=None, home=None, device_factory=None) -> int:
     try:
         args = parser.parse_args(argv if argv is not None else sys.argv[1:])
     except SystemExit as exc:
-        return int(exc.code or EXIT_USAGE)
+        return EXIT_USAGE if exc.code is None else int(exc.code)
 
     if args.command == "install-udev":
         from . import udev

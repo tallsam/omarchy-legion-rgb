@@ -79,3 +79,13 @@ def test_missing_device_exits_3_with_a_helpful_message(home, capsys):
 
     assert cli.main(["apply"], home=home, device_factory=explode) == 3
     assert "install-udev" in capsys.readouterr().err
+
+
+def test_help_flag_exits_0(capsys):
+    assert cli.main(["--help"]) == 0
+    capsys.readouterr()
+
+
+def test_missing_subcommand_exits_2(capsys):
+    assert cli.main([]) == 2
+    capsys.readouterr()
