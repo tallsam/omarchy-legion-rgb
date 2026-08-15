@@ -16,20 +16,6 @@
     "displayName": "Legion RGB",
     "description": "Keyboard lighting mode and brightness, following the active theme.",
     "category": "System",
-    "allowMultiple": false,
-    "defaults": {
-      "mode": "accent",
-      "brightness": 9,
-      "effect": "color-pulse",
-      "speed": 2,
-      "followTheme": true
-    },
-    "schema": [
-      { "key": "mode", "type": "enum", "label": "Mapping mode", "options": ["accent", "layered", "palette", "effect"], "defaultValue": "accent" },
-      { "key": "brightness", "type": "integer", "label": "Brightness", "min": 0, "max": 9, "step": 1, "defaultValue": 9 },
-      { "key": "effect", "type": "enum", "label": "Animated effect", "options": ["color-pulse", "color-wave", "smooth", "rain", "ripple", "rainbow-wave"], "defaultValue": "color-pulse" },
-      { "key": "speed", "type": "integer", "label": "Effect speed", "min": 0, "max": 4, "step": 1, "defaultValue": 2 },
-      { "key": "followTheme", "type": "boolean", "label": "Follow the Omarchy theme", "defaultValue": true }
-    ]
+    "allowMultiple": false
   }
 }

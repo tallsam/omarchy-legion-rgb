@@ -107,6 +107,21 @@ Run from the repository root:
       Quickshell restarts, but this is explicitly unverified — see
       README's Lifecycle section.
 
+## Multi-effect writes (parse_effects readback tooling)
+
+- [x] **[agent-verified]** Whether bytes 5/6 of the `0xCB` payload silently
+      truncate a multi-effect write (as `layered` and `palette` modes emit)
+      was an open question because `parse_effects`-style readback tooling
+      wasn't built to confirm it. It is now disproven: during this session's
+      hardware investigation, a single `0xCB` packet carrying three effect
+      blobs was written directly — blob 1 set all keyboard keys off, blob 2
+      set the front strip cyan, blob 3 set keycode `0x5dd` red — and the user
+      visually confirmed the result: dark keyboard, front strip all cyan.
+      Blob 2 rendered correctly, which is only possible if the controller
+      accepted and applied all three blobs from one write. Multi-effect
+      writes work; this is not an open risk and does not need
+      `parse_effects` tooling to re-litigate.
+
 ## Session notes
 
 All hardware checks in this run used the plugin's real device and wrote

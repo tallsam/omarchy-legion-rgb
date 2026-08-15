@@ -17,16 +17,3 @@ def test_declares_both_entry_points():
 def test_entry_point_files_exist():
     for name in manifest()["entryPoints"].values():
         assert Path(name).is_file(), f"{name} is missing"
-
-
-def test_bar_widget_schema_covers_the_configurable_settings():
-    keys = {field["key"] for field in manifest()["barWidget"]["schema"]}
-    assert {"mode", "brightness", "effect", "speed", "followTheme"} <= keys
-
-
-def test_bar_widget_defaults_match_the_config_defaults():
-    from lib import config
-
-    defaults = manifest()["barWidget"]["defaults"]
-    for key, value in defaults.items():
-        assert config.DEFAULTS[key] == value

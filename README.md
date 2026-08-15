@@ -144,6 +144,13 @@ invocation call the device library directly and never consult Quickshell's
 enabled-plugin state — disabling the Quickshell-side plugin only removes the
 picker and the bar widget, not the lighting itself.
 
+The bar widget itself is a read-only indicator: it shows the current mode
+(tinted with the current colour) and clicking it opens the picker. It has no
+settings of its own — mode, effect, brightness, and override colour are all
+configured through the picker or the CLI, never through the bar widget,
+because the CLI is the only writer of `legion-rgb.json` (see
+[Configuration](#configuration)).
+
 ## CLI reference
 
 `bin/omarchy-legion-rgb` is the only thing that talks to the device. Hooks
@@ -167,6 +174,15 @@ separate "save" step. `status` and `apply` do not modify the config.
 
 Exit codes: `0` success, `2` bad usage or invalid value, `3` no controller
 found or `/dev/hidraw0` not writable.
+
+Two exceptions to that list: `install-udev` propagates whatever exit code the
+failing `sudo install`/`udevadm` subprocess returned (see `lib/udev.py:
+install()`), which need not be `0`/`2`/`3` — e.g. `1` if a step fails. And an
+unverified keycode reaching the point where it would be written
+(`layout.UnknownKeycodeError`) is deliberately let through as an uncaught
+exception, exiting `1` with a Python traceback rather than a clean message —
+this is an implementation invariant violation, not a user-facing error, and
+is not meant to be masked. See `lib/cli.py: main()`.
 
 ## The four modes
 
@@ -254,6 +270,18 @@ stderr are discarded and its exit code is ignored (`|| true`), and each hook
 exits `0` even if the plugin directory doesn't exist or `apply` fails,
 because lighting is cosmetic and must never block a theme change or a boot.
 
+**`followTheme: false` does not pin the current colour.** It only gates the
+`theme-set` hook, so an *immediate* re-paint on `omarchy theme set` is
+skipped. `post-boot` does not check `followTheme` at all — it unconditionally
+calls `apply`, which re-reads `colors.toml` and repaints in whatever the
+*current* accent is, on every boot. So with `followTheme: false` and no
+`override` set, the keyboard still drifts to match the theme, just one boot
+(or manual `apply`) later than with `followTheme: true`. The only way to
+truly pin a colour that survives both theme changes and reboots is
+`omarchy-legion-rgb color <#rrggbb>`, which sets `override` — `base_color()`
+in `lib/render.py` prefers `override` over the theme accent unconditionally,
+regardless of `followTheme`.
+
 Resume-from-suspend is not handled by a dedicated hook. The controller is
 expected to retain its state across suspend, the same way it does across
 Quickshell restarts — this is unverified on real hardware; see
@@ -320,7 +348,7 @@ has been set and this still happens, check whether only the old
 
 ```
 manifest.json              plugin manifest — declares the overlay and bar-widget entry points
-LegionRgb.qml               picker overlay: mode, effect, brightness, override colour
+LegionRgb.qml               picker overlay: mode only (effect, brightness, override colour are CLI-only)
 LegionRgbWidget.qml          bar indicator: shows current mode, tinted, opens the picker
 bin/                         CLI and installer scripts; only bin/omarchy-legion-rgb touches the device
 lib/                          spectrum.py (protocol/device I/O), layout.py (verified keycodes),

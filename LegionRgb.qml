@@ -26,7 +26,20 @@ Item {
   function tool(name) {
     if (root.pluginBin)
       return "'" + (root.pluginBin + "/" + name).replace(/'/g, "'\\''") + "'"
-    return name
+    // pluginBin isn't resolved yet (manifest not delivered). The bare name
+    // is not on PATH — falling back to it used to silently no-op. Fail the
+    // shell command instead so the caller's onExited notices and reports it.
+    console.warn("Legion RGB: pluginBin is not resolved — refusing the bare '" + name + "' fallback")
+    return "false"
+  }
+
+  // Surfaces a CLI/process failure to the user, since the picker itself has
+  // no persistent status area. Same pattern bin/omarchy-legion-rgb-menu-entry
+  // uses.
+  function notifyFailure(message) {
+    Util.execDetached(
+      "omarchy-notification-send -u critical " + Util.shellQuote("Legion RGB") + " " + Util.shellQuote(message)
+    )
   }
 
   property bool opened: false
@@ -118,6 +131,10 @@ Item {
         } catch (e) {}
       }
     }
+    onExited: function(exitCode) {
+      if (exitCode !== 0)
+        root.notifyFailure("Could not read status (exit code " + exitCode + ")")
+    }
   }
 
   Process {
@@ -126,7 +143,11 @@ Item {
     command: ["bash", "-lc",
       root.tool("omarchy-legion-rgb") + " mode " + Util.shellQuote(applyProc.mode) + " && " +
       root.tool("omarchy-legion-rgb") + " apply"]
-    onExited: {
+    onExited: function(exitCode) {
+      if (exitCode !== 0) {
+        root.notifyFailure("Failed to set mode to " + applyProc.mode + " (exit code " + exitCode + ")")
+        return
+      }
       root.currentMode = applyProc.mode
       root.selectedIndex = root.indexForMode(applyProc.mode)
       root.dismiss()

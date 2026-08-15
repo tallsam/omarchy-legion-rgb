@@ -30,6 +30,12 @@ BarWidget {
     return "'" + (root.pluginBin + "/" + name).replace(/'/g, "'\\''") + "'"
   }
 
+  function notifyFailure(message) {
+    Util.execDetached(
+      "omarchy-notification-send -u critical " + Util.shellQuote("Legion RGB") + " " + Util.shellQuote(message)
+    )
+  }
+
   property string mode: "accent"
   property color tint: root.bar ? root.bar.barForeground : Color.foreground
 
@@ -51,8 +57,16 @@ BarWidget {
           if (parsed.mode) root.mode = parsed.mode
           var color = parsed.override || parsed.accent
           if (color) root.tint = color
-        } catch (e) {}
+        } catch (e) {
+          // Malformed/empty output — most likely a non-zero exit already
+          // reported below. Leaving mode/tint untouched here is deliberate;
+          // it's the stale-tint fallback that no longer happens silently.
+        }
       }
+    }
+    onExited: function(exitCode) {
+      if (exitCode !== 0)
+        root.notifyFailure("Could not read status (exit code " + exitCode + ")")
     }
   }
 
