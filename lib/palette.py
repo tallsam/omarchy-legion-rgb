@@ -60,8 +60,23 @@ MAX_LIGHTNESS = 0.85
 
 # Saturation floor below which a colour reads as greyscale rather than a hue
 # — theme-provided anchors are trusted as-is and never checked against this,
-# but every synthesised variant's saturation is pulled up to at least this.
+# but every synthesised variant's saturation is pulled up to at least this
+# *unless the seed itself is achromatic* — see ACHROMATIC_SATURATION_EPSILON.
 MIN_SATURATION = 0.35
+
+# Saturation below which a seed is treated as achromatic (grey) rather than
+# a genuine hue. `colorsys.rgb_to_hls` returns hue 0.0 for any colour at
+# s=0 — not because the colour is red, but because hue is mathematically
+# undefined at zero saturation and 0.0 is just what the implementation
+# happens to return. Below this threshold, that 0.0 must not be trusted as
+# "this seed's hue is red": a grey accent (e.g. #808080, S=0) synthesised
+# the normal way would rotate/hold a meaningless hue of 0 and then apply
+# MIN_SATURATION, manufacturing an actual red — a grey theme's keyboard
+# turning red is exactly the class of bug the tonal-first rewrite existed
+# to eliminate, just via an undefined-hue corner instead of a hue-spread
+# one. Achromatic seeds instead vary lightness only, holding saturation at
+# zero — see `_achromatic_variant` and the dispatch in `synthesize()`.
+ACHROMATIC_SATURATION_EPSILON = 0.05
 
 # Absolute lightness rungs a tonal variant is placed on, evenly spaced
 # across [MIN_LIGHTNESS, MAX_LIGHTNESS]. These are *absolute* targets, not
@@ -75,6 +90,21 @@ _RUNG_COUNT = 6
 _LIGHTNESS_RUNGS = tuple(
     MIN_LIGHTNESS + (MAX_LIGHTNESS - MIN_LIGHTNESS) * i / (_RUNG_COUNT - 1)
     for i in range(_RUNG_COUNT)
+)
+
+# A separate, finer lightness ladder used only for achromatic seeds — kept
+# distinct from _LIGHTNESS_RUNGS so this never perturbs the chromatic path
+# (whose exact output is pinned byte-for-byte by the Blackgold/vivid-blue
+# regression tests). Achromatic variants have no hue or saturation degrees
+# of freedom to fall back on — every candidate at a given rung is exactly
+# one grey value — so an unlucky seed lightness sitting almost exactly
+# between two of only 6 rungs can lose *both* neighbours to the
+# distinctness check (each too close to the seed) and come up short. A
+# finer ladder leaves enough rungs regardless of where the seed falls.
+_ACHROMATIC_RUNG_COUNT = 12
+_ACHROMATIC_LIGHTNESS_RUNGS = tuple(
+    MIN_LIGHTNESS + (MAX_LIGHTNESS - MIN_LIGHTNESS) * i / (_ACHROMATIC_RUNG_COUNT - 1)
+    for i in range(_ACHROMATIC_RUNG_COUNT)
 )
 
 # Saturation offsets layered onto each lightness rung, small enough that
@@ -141,8 +171,18 @@ def _rungs_by_proximity(seed_lightness: float) -> list[int]:
     )
 
 
+def _is_achromatic(saturation: float) -> bool:
+    return saturation < ACHROMATIC_SATURATION_EPSILON
+
+
 def _tonal_variant(seed: Color, rung_index: int, sat_step: int) -> Color:
-    """A same-hue variant of `seed` on a fixed lightness rung, hue untouched."""
+    """A same-hue variant of `seed` on a fixed lightness rung, hue untouched.
+
+    Chromatic seeds only — see `_achromatic_variant` for achromatic ones,
+    dispatched at the call site in `synthesize()` so this function's
+    behaviour (and the Blackgold/vivid-blue byte-exact output it produces)
+    never changes based on a seed it was never meant to handle.
+    """
     h, _, s = _hls(seed)
     l = _LIGHTNESS_RUNGS[rung_index]
     s = min(max(s + _SATURATION_DELTAS[sat_step % len(_SATURATION_DELTAS)], MIN_SATURATION), 1.0)
@@ -151,13 +191,34 @@ def _tonal_variant(seed: Color, rung_index: int, sat_step: int) -> Color:
 
 
 def _hue_nudged_variant(seed: Color, rung_index: int, sat_step: int, nudge_index: int) -> Color:
-    """Last-resort: a `_tonal_variant` with a small additional hue nudge."""
+    """Last-resort: a `_tonal_variant` with a small additional hue nudge. Chromatic seeds only."""
     h, _, s = _hls(seed)
     h = (h + _HUE_NUDGE_DEGREES[nudge_index % len(_HUE_NUDGE_DEGREES)] / 360) % 1.0
     l = _LIGHTNESS_RUNGS[rung_index]
     s = min(max(s + _SATURATION_DELTAS[sat_step % len(_SATURATION_DELTAS)], MIN_SATURATION), 1.0)
     r2, g2, b2 = colorsys.hls_to_rgb(h, l, s)
     return (round(r2 * 255), round(g2 * 255), round(b2 * 255))
+
+
+def _achromatic_rungs_by_proximity(seed_lightness: float) -> list[int]:
+    """Like `_rungs_by_proximity`, but over the finer achromatic ladder."""
+    return sorted(
+        range(_ACHROMATIC_RUNG_COUNT),
+        key=lambda i: abs(_ACHROMATIC_LIGHTNESS_RUNGS[i] - seed_lightness),
+    )
+
+
+def _achromatic_variant(rung_index: int) -> Color:
+    """A grey at a fixed lightness rung — hue and saturation are both 0.
+
+    Hue is mathematically undefined at zero saturation (`colorsys` just
+    happens to return 0.0 for it), so it is never trusted as "this seed's
+    real hue is red"; saturation is held at 0 rather than pulled up to
+    MIN_SATURATION, so an achromatic seed synthesises more greys, not a
+    manufactured hue.
+    """
+    value = round(_ACHROMATIC_LIGHTNESS_RUNGS[rung_index] * 255)
+    return (value, value, value)
 
 
 def _named_colors(colors: dict) -> list[Color]:
@@ -198,6 +259,9 @@ def synthesize(colors: dict, count: int, base: Color) -> list[Color]:
     shortfall is synthesised tonally: same-hue variants of the anchors
     already found, walking lightness and saturation. Only if that can't
     find enough separation does hue get nudged, in small last-resort steps.
+    An achromatic anchor (grey; hue is undefined at zero saturation) is
+    never treated as if its hue were meaningful — it synthesises further
+    greys, not a hue conjured from an undefined value.
     """
     named = _named_colors(colors)
     if len(named) >= count:
@@ -217,24 +281,39 @@ def synthesize(colors: dict, count: int, base: Color) -> list[Color]:
     seeds = result if result else [base]
 
     # Pass 1: pure tonal variants — hue fixed to each seed's own hue.
+    # Achromatic seeds (grey; see ACHROMATIC_SATURATION_EPSILON) use the
+    # dedicated finer grey ladder instead — see _achromatic_variant.
     for seed in seeds:
-        rungs = _rungs_by_proximity(_lightness(seed))
-        for sat_step, rung_index in enumerate(rungs):
-            if len(result) >= count:
-                break
-            candidate = _tonal_variant(seed, rung_index, sat_step)
-            if _is_lit(candidate) and _is_distinct(candidate, result):
-                result.append(candidate)
+        _, seed_l, seed_s = _hls(seed)
+        if _is_achromatic(seed_s):
+            for rung_index in _achromatic_rungs_by_proximity(seed_l):
+                if len(result) >= count:
+                    break
+                candidate = _achromatic_variant(rung_index)
+                if _is_lit(candidate) and _is_distinct(candidate, result):
+                    result.append(candidate)
+        else:
+            for sat_step, rung_index in enumerate(_rungs_by_proximity(seed_l)):
+                if len(result) >= count:
+                    break
+                candidate = _tonal_variant(seed, rung_index, sat_step)
+                if _is_lit(candidate) and _is_distinct(candidate, result):
+                    result.append(candidate)
         if len(result) >= count:
             break
 
     # Pass 2 (last resort): the same lightness/saturation ladder with a
     # small hue nudge layered on, only reached when pass 1 fell short.
+    # Achromatic seeds are skipped here — hue is meaningless for them, and
+    # pass 1 already tried every rung on their (finer) grey ladder, so
+    # nudging would only regenerate the same already-rejected candidates.
     if len(result) < count:
         for nudge_index in range(len(_HUE_NUDGE_DEGREES)):
             for seed in seeds:
-                rungs = _rungs_by_proximity(_lightness(seed))
-                for sat_step, rung_index in enumerate(rungs):
+                _, seed_l, seed_s = _hls(seed)
+                if _is_achromatic(seed_s):
+                    continue
+                for sat_step, rung_index in enumerate(_rungs_by_proximity(seed_l)):
                     if len(result) >= count:
                         break
                     candidate = _hue_nudged_variant(seed, rung_index, sat_step, nudge_index)

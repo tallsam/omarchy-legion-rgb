@@ -319,6 +319,15 @@ For a theme missing some or all of the named palette, `synthesize()` instead:
    with nothing else to draw from); in practice this triggers for well
    under 1% of realistic single-anchor themes.
 
+An achromatic anchor (grey — `#808080`, `muted` on a monochrome theme, ...)
+is a special case, not just a low-saturation edge of the tonal path: hue is
+mathematically undefined at zero saturation, and `colorsys` returning `0.0`
+for it does not mean the colour is red. Treating that `0.0` as real and then
+applying the usual saturation floor would manufacture an actual red from a
+grey theme — so an anchor with saturation below
+`ACHROMATIC_SATURATION_EPSILON` (0.05) instead synthesises further greys, on
+a dedicated finer lightness ladder, varying lightness only.
+
 The goal is "recognisably the theme, with visible variation", not maximum
 pairwise distance — a khaki theme's keyboard should read as shades of
 khaki, not a rainbow. "Distinguishable" is still a concrete check, not a
@@ -418,12 +427,14 @@ written against only the documented v4 path finds nothing there and would
 fail silently on such a machine. The v4-then-v3 path order was confirmed by
 reading `currentThemePath` in `/usr/share/omarchy/shell/Commons/Color.qml`.
 
-Relevant keys read from `colors.toml`: `accent` and `muted` (used by
-`layered` mode for the strip), plus the named palette (`red`, `yellow`,
-`green`, `cyan`, `blue`, `magenta`) and the anchor colours (`foreground`,
-`selection`, `bright_foreground`, `light_foreground`) used to synthesise
-`palette` and `effect` modes' colours when the named palette is incomplete —
-see [`effect` mode's colour source, and where `palette` mode's colours come
+Relevant keys read from `colors.toml`: `accent` (used by `accent`/`layered`/
+`palette` modes as the base colour, and also as a synthesis anchor) and
+`muted` (used by `layered` mode for the strip, and also as a synthesis
+anchor), plus the named palette (`red`, `yellow`, `green`, `cyan`, `blue`,
+`magenta`) and the remaining anchor colours (`foreground`, `selection`,
+`bright_foreground`, `light_foreground`) used to synthesise `palette` and
+`effect` modes' colours when the named palette is incomplete — see
+[`effect` mode's colour source, and where `palette` mode's colours come
 from](#effect-modes-colour-source-and-where-palette-modes-colours-come-from)
 above. A theme missing a key falls back to a sane default rather than
 erroring — see `theme.rgb()`. `keyboard.rgb`, a sibling file rather than a

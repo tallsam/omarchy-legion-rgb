@@ -182,3 +182,57 @@ def test_vivid_accent_synthesis_stays_in_the_blue_family():
         hue = palette._hue_degrees(c)
         delta = min(abs(hue - accent_hue), 360 - abs(hue - accent_hue))
         assert delta <= 25, (c, hue, accent_hue)
+
+
+# -- achromatic seeds: hue is undefined at zero saturation, not "red" ----
+#
+# colorsys.rgb_to_hls returns hue 0.0 for any colour at s=0 — that's an
+# implementation artefact of hue being mathematically undefined at zero
+# saturation, not a claim that the colour is red. Treating it as a real hue
+# and then applying MIN_SATURATION manufactures an actual red from a grey
+# theme — the same class of bug the tonal-first rewrite exists to prevent,
+# in a corner neither approved scenario (Blackgold, vivid blue) touches.
+
+ACHROMATIC_GREY = (0x80, 0x80, 0x80)  # #808080 — S == 0.0 exactly
+
+
+def test_achromatic_anchor_synthesises_greys_not_a_hue():
+    result = palette.synthesize({"accent": "#808080"}, 6, base=ACHROMATIC_GREY)
+    assert len(result) == 6
+    assert len(set(result)) == 6, result
+    for c in result:
+        # A genuine hue (e.g. the #9A4A4A red this bug used to produce) has
+        # R meaningfully higher than G/B; a grey has all three channels
+        # within a rounding hair of each other.
+        assert max(c) - min(c) <= 2, c
+
+
+def test_near_achromatic_anchor_stays_grey_rather_than_snapping_to_a_hue():
+    # S ~= 0.0157 — technically nonzero, but well inside the achromatic
+    # threshold. Must behave like #808080, not partway toward a hued colour.
+    near_grey = (0x82, 0x80, 0x7E)
+    result = palette.synthesize({}, 6, base=near_grey)
+    assert len(result) == 6
+    for c in result:
+        assert max(c) - min(c) <= 6, c
+
+
+def test_blackgold_output_is_unchanged_by_the_achromatic_fix():
+    # Byte-for-byte pin: the achromatic-seed fix must not perturb either
+    # approved scenario, which are both comfortably chromatic (accent's own
+    # saturation ~0.11, well above ACHROMATIC_SATURATION_EPSILON).
+    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    assert result == [
+        (110, 106, 88), (235, 219, 178), (154, 140, 74),
+        (186, 172, 111), (62, 56, 30), (208, 199, 157),
+    ]
+
+
+def test_vivid_blue_output_is_unchanged_by_the_achromatic_fix():
+    colors = {"accent": "#3298fa", "foreground": "#f5f5f0"}
+    accent_color = (0x32, 0x98, 0xFA)
+    result = palette.synthesize(colors, 6, base=accent_color)
+    assert result == [
+        (50, 152, 250), (245, 245, 240), (119, 184, 246),
+        (0, 117, 228), (186, 217, 247), (0, 82, 160),
+    ]
