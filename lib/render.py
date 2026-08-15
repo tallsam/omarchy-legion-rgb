@@ -51,6 +51,28 @@ def build(values: dict, colors: dict) -> list[bytes]:
         ]
 
     if mode == "palette":
-        raise NotImplementedError("palette mode arrives with the key-region map")
+        # One named theme colour per region, cycling if the theme has fewer
+        # colours than regions. The strip takes the primary colour.
+        names = ("red", "yellow", "green", "cyan", "blue", "magenta")
+        effects = []
+        for index, region in enumerate(layout.REGION_ORDER):
+            color = theme.rgb(colors, names[index % len(names)], fallback=primary)
+            effects.append(
+                spectrum.build_effect(
+                    index + 1,
+                    spectrum.EFFECTS["static"],
+                    [color],
+                    layout.REGIONS[region],
+                )
+            )
+        effects.append(
+            spectrum.build_effect(
+                len(effects) + 1,
+                spectrum.EFFECTS["static"],
+                [primary],
+                layout.STRIP_KEYS,
+            )
+        )
+        return effects
 
     raise ValueError(f"unknown mode {mode!r}")

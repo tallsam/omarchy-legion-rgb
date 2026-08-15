@@ -47,3 +47,29 @@ def validate(keycodes: Iterable[int]) -> list[int]:
             + ", ".join(hex(c) for c in unknown)
         )
     return codes
+
+
+# `tools/probe-keymap.py` was run against the real controller. 0xC5 returned
+# byte-identical data for rows 0 and 2-7 (only row 1 differed) even with a
+# settling delay and a double-read agreement check — the same stale-buffer
+# behaviour seen in the earlier spike, just now stable enough to fool a naive
+# double-read. The union of all "stable" rows covered only 36 of the 101
+# verified keycodes, so the row map does not reconcile with ground truth and
+# is not usable. Regions are cut from keycode bands instead. Keycodes run
+# roughly row-major, so these approximate physical rows without depending on
+# a matrix read.
+REGION_ORDER = ("function", "number", "upper", "home", "lower", "modifier")
+
+_BANDS = {
+    "function": (0x0001, 0x0014),
+    "number": (0x0016, 0x0028),
+    "upper": (0x0029, 0x004F),
+    "home": (0x0050, 0x0077),
+    "lower": (0x0079, 0x0098),
+    "modifier": (0x009A, 0x00A7),
+}
+
+REGIONS = {
+    name: [k for k in KEYBOARD_KEYS if low <= k <= high]
+    for name, (low, high) in _BANDS.items()
+}

@@ -63,9 +63,23 @@ def test_static_modes_use_the_static_effect_type():
         assert render.build(values(mode=mode), COLORS)[0][3] == spectrum.EFFECTS["static"]
 
 
-def test_palette_mode_is_not_implemented_yet():
-    with pytest.raises(NotImplementedError):
-        render.build(values(mode="palette"), COLORS)
+def test_palette_mode_emits_one_effect_per_region_plus_the_strip():
+    effects = render.build(values(mode="palette"), COLORS)
+    assert len(effects) == len(layout.REGION_ORDER) + 1
+    assert keycodes_of(effects[-1]) == layout.STRIP_KEYS
+
+
+def test_palette_mode_covers_every_keyboard_key():
+    effects = render.build(values(mode="palette"), COLORS)
+    painted = []
+    for effect in effects[:-1]:
+        painted.extend(keycodes_of(effect))
+    assert sorted(painted) == sorted(layout.KEYBOARD_KEYS)
+
+
+def test_palette_mode_falls_back_for_theme_colours_it_lacks():
+    effects = render.build(values(mode="palette"), {"accent": "#e68e0d"})
+    assert len(effects) == len(layout.REGION_ORDER) + 1
 
 
 def test_build_rejects_an_unknown_mode():

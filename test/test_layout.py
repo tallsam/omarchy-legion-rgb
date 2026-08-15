@@ -32,3 +32,17 @@ def test_validate_rejects_the_phantom_logo():
 def test_validate_rejects_unverified_keycodes():
     with pytest.raises(layout.UnknownKeycodeError):
         layout.validate([0x03E9])
+
+
+def test_regions_partition_the_keyboard_exactly_once():
+    seen = []
+    for name in layout.REGION_ORDER:
+        seen.extend(layout.REGIONS[name])
+    assert sorted(seen) == sorted(layout.KEYBOARD_KEYS)
+    assert len(seen) == len(set(seen))
+
+
+def test_every_region_is_non_empty_and_verified():
+    for name in layout.REGION_ORDER:
+        assert layout.REGIONS[name], f"region {name} is empty"
+        layout.validate(layout.REGIONS[name])
