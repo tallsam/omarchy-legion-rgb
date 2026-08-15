@@ -1,7 +1,7 @@
 import json
 import os
 import pytest
-from lib import config
+from lib import config, spectrum
 
 
 def test_load_returns_defaults_when_no_file_exists(tmp_path):
@@ -137,6 +137,11 @@ def test_second_corruption_does_not_clobber_first_backup(tmp_path):
 
     # First backup preserved, second corruption lost
     assert backup.read_text() == first_content
+
+
+def test_update_accepts_every_animated_effect(tmp_path):
+    for name in spectrum.ANIMATED_EFFECTS:
+        assert config.update(home=tmp_path, effect=name)["effect"] == name
 
 
 def test_validate_rejects_non_bool_enabled(tmp_path):

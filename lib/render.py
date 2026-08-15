@@ -7,6 +7,12 @@ Color = tuple[int, int, int]
 # Used when a theme omits `muted` — dim neutral rather than an invented hue.
 STRIP_FALLBACK: Color = (0x33, 0x33, 0x33)
 
+# Theme's named colours, in a fixed rainbow-ish order so a multi-colour
+# effect reads as deliberate rather than shuffled. Shared by `palette` mode
+# (one colour per key region) and `effect` mode (the full list handed to the
+# controller's own animation).
+PALETTE_NAMES = ("red", "yellow", "green", "cyan", "blue", "magenta")
+
 
 def base_color(values: dict, colors: dict) -> Color:
     """The colour a mode paints with: an explicit override, else theme accent."""
@@ -40,23 +46,34 @@ def build(values: dict, colors: dict) -> list[bytes]:
         ]
 
     if mode == "effect":
+        effect_name = values["effect"]
+        # An override pins one explicit colour, same as every other mode.
+        # Otherwise feed the controller's animation the theme's full named
+        # palette instead of a single colour — most of these effects are
+        # designed to cycle through several colours and look flat given just
+        # one.
+        effect_colors = (
+            [primary]
+            if values.get("override")
+            else [theme.rgb(colors, name, fallback=primary) for name in PALETTE_NAMES]
+        )
+        params = spectrum.effect_params(effect_name, values["speed"])
         return [
             spectrum.build_effect(
                 1,
-                spectrum.EFFECTS[values["effect"]],
-                [primary],
+                spectrum.EFFECTS[effect_name],
+                effect_colors,
                 layout.ALL_KEYS,
-                speed=values["speed"],
+                **params,
             )
         ]
 
     if mode == "palette":
         # One named theme colour per region, cycling if the theme has fewer
         # colours than regions. The strip takes the primary colour.
-        names = ("red", "yellow", "green", "cyan", "blue", "magenta")
         effects = []
         for index, region in enumerate(layout.REGION_ORDER):
-            color = theme.rgb(colors, names[index % len(names)], fallback=primary)
+            color = theme.rgb(colors, PALETTE_NAMES[index % len(PALETTE_NAMES)], fallback=primary)
             effects.append(
                 spectrum.build_effect(
                     index + 1,

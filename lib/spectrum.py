@@ -46,8 +46,70 @@ EFFECTS = {
     "type": 12,
 }
 
-# Effects the controller animates itself, usable in `effect` mode.
-ANIMATED_EFFECTS = ("color-pulse", "color-wave", "smooth", "rain", "ripple", "rainbow-wave")
+# Effects the controller animates itself, usable in `effect` mode. Everything
+# except `static` — that name is reserved for the three non-animated modes
+# (accent, layered, palette); offering it here too would be incoherent.
+#
+# `type` is reactive (lights a key as you press it) rather than continuously
+# animated, but it's still a legitimate `effect`-mode selection. `audio-bounce`
+# and `audio-ripple` are exposed because the hardware advertises them, but
+# they are unverified on this machine — this plugin never configures an audio
+# source for the controller, so they may do nothing. See README.
+ANIMATED_EFFECTS = (
+    "screw-rainbow",
+    "rainbow-wave",
+    "color-change",
+    "color-pulse",
+    "color-wave",
+    "smooth",
+    "rain",
+    "ripple",
+    "audio-bounce",
+    "audio-ripple",
+    "type",
+)
+
+# Which of the optional effect parameters each effect type consumes, from the
+# upstream reference implementation this protocol was reverse-engineered
+# from. `build_effect`'s speed/direction/clockwise all default to 0, but 0 is
+# not a valid *direction* (1-4) — so an effect that reads direction but is
+# never given one animates with an out-of-range value. `effect_params()`
+# below is the single place that knows which effect wants which parameter,
+# so callers (`render.py`) don't have to special-case effect names themselves.
+_USES_SPEED = frozenset({
+    "screw-rainbow", "rainbow-wave", "color-change", "color-pulse",
+    "color-wave", "smooth", "rain", "ripple", "type",
+})
+_USES_DIRECTION = frozenset({"color-wave", "rainbow-wave"})
+_USES_CLOCKWISE = frozenset({"screw-rainbow"})
+
+# Direction byte values, per the reference implementation.
+DIRECTION_UP = 1
+DIRECTION_DOWN = 2
+DIRECTION_RIGHT = 3
+DIRECTION_LEFT = 4
+
+# No user-facing direction/clockwise setting exists yet (deliberately not
+# added by this change) — these are just fixed, in-range values so
+# direction/clockwise-consuming effects animate instead of receiving the
+# invalid 0 default.
+_DEFAULT_DIRECTION = DIRECTION_RIGHT
+_DEFAULT_CLOCKWISE = 1
+
+
+def effect_params(effect_type: str, speed: int) -> dict:
+    """Resolve speed/direction/clockwise for one named effect type.
+
+    Parameters the effect doesn't use are zeroed (matching `build_effect`'s
+    own defaults); parameters it does use but that have no user-facing
+    setting get a fixed, valid value instead of an out-of-range 0.
+    """
+    return {
+        "speed": speed if effect_type in _USES_SPEED else 0,
+        "direction": _DEFAULT_DIRECTION if effect_type in _USES_DIRECTION else 0,
+        "clockwise": _DEFAULT_CLOCKWISE if effect_type in _USES_CLOCKWISE else 0,
+    }
+
 
 Color = tuple[int, int, int]
 

@@ -50,7 +50,7 @@ Item {
     { key: "accent",  label: "Accent",  detail: "Everything in the theme accent" },
     { key: "layered", label: "Layered", detail: "Keys accent, strip muted" },
     { key: "palette", label: "Palette", detail: "Theme colours across key regions" },
-    { key: "effect",  label: "Effect",  detail: "Animated, driven by the accent" }
+    { key: "effect",  label: "Effect",  detail: "Animated, cycling the theme palette" }
   ]
 
   // Shares the [menu] surface tokens — themes that style the menu also

@@ -96,3 +96,63 @@ def test_base_color_rejects_3_digit_hex_override():
 def test_base_color_rejects_non_hex_override():
     with pytest.raises(ValueError, match="override"):
         render.base_color(values(override="red"), COLORS)
+
+
+FULL_PALETTE = {
+    "accent": "#e68e0d",
+    "red": "#ff0000",
+    "yellow": "#ffff00",
+    "green": "#00ff00",
+    "cyan": "#00ffff",
+    "blue": "#0000ff",
+    "magenta": "#ff00ff",
+}
+
+
+def test_effect_mode_feeds_the_full_named_palette_by_default():
+    effects = render.build(values(mode="effect", effect="ripple"), FULL_PALETTE)
+    assert colors_of(effects[0]) == [
+        (255, 0, 0), (255, 255, 0), (0, 255, 0),
+        (0, 255, 255), (0, 0, 255), (255, 0, 255),
+    ]
+
+
+def test_effect_mode_falls_back_to_the_accent_for_missing_named_colours():
+    effects = render.build(values(mode="effect", effect="ripple"), COLORS)
+    assert colors_of(effects[0]) == [ACCENT] * 6
+
+
+def test_effect_mode_with_override_pins_a_single_colour():
+    effects = render.build(
+        values(mode="effect", effect="ripple", override="#123456"), FULL_PALETTE
+    )
+    assert colors_of(effects[0]) == [(0x12, 0x34, 0x56)]
+
+
+def test_effect_mode_supplies_a_valid_direction_for_direction_effects():
+    for name in ("color-wave", "rainbow-wave"):
+        effects = render.build(values(mode="effect", effect=name), COLORS)
+        direction = effects[0][9]
+        assert 1 <= direction <= 4
+
+
+def test_effect_mode_supplies_a_nonzero_clockwise_for_screw_rainbow():
+    effects = render.build(values(mode="effect", effect="screw-rainbow"), COLORS)
+    assert effects[0][7] != 0
+
+
+def test_effect_mode_leaves_direction_and_clockwise_zero_when_unused():
+    effects = render.build(values(mode="effect", effect="ripple"), COLORS)
+    assert effects[0][7] == 0  # clockwise
+    assert effects[0][9] == 0  # direction
+
+
+def test_effect_mode_zeroes_speed_for_audio_effects():
+    effects = render.build(values(mode="effect", effect="audio-bounce", speed=3), COLORS)
+    assert effects[0][5] == 0
+
+
+def test_effect_mode_still_fits_a_single_report_at_worst_case():
+    effects = render.build(values(mode="effect", effect="ripple", speed=4), FULL_PALETTE)
+    packet = spectrum.build_effect_packet(7, effects)
+    assert len(packet) == spectrum.REPORT_SIZE

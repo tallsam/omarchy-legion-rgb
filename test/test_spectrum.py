@@ -55,3 +55,39 @@ def test_parse_keycodes_reads_the_captured_device_response():
     codes = spectrum.parse_keycodes(raw)
     assert len(codes) == 101
     assert codes[0] == 0x0001
+
+
+def test_animated_effects_covers_everything_except_static():
+    assert set(spectrum.EFFECTS) - set(spectrum.ANIMATED_EFFECTS) == {"static"}
+
+
+def test_effect_params_passes_through_speed_for_speed_effects():
+    speed_effects = (
+        "screw-rainbow", "rainbow-wave", "color-change", "color-pulse",
+        "color-wave", "smooth", "rain", "ripple", "type",
+    )
+    for name in speed_effects:
+        assert spectrum.effect_params(name, 3)["speed"] == 3
+
+
+def test_effect_params_zeroes_speed_for_non_speed_effects():
+    for name in ("audio-bounce", "audio-ripple", "static"):
+        assert spectrum.effect_params(name, 3)["speed"] == 0
+
+
+def test_effect_params_gives_direction_effects_a_valid_direction():
+    for name in ("color-wave", "rainbow-wave"):
+        direction = spectrum.effect_params(name, 0)["direction"]
+        assert 1 <= direction <= 4
+
+
+def test_effect_params_zeroes_direction_for_non_direction_effects():
+    assert spectrum.effect_params("ripple", 0)["direction"] == 0
+
+
+def test_effect_params_gives_screw_rainbow_a_nonzero_clockwise():
+    assert spectrum.effect_params("screw-rainbow", 0)["clockwise"] != 0
+
+
+def test_effect_params_zeroes_clockwise_for_non_clockwise_effects():
+    assert spectrum.effect_params("ripple", 0)["clockwise"] == 0
