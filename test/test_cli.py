@@ -97,7 +97,7 @@ def test_brightness_subcommand_rejects_a_non_numeric_non_auto_value(home, record
 def test_apply_makes_no_device_writes_when_render_build_fails(home, recorder, monkeypatch):
     io, factory = recorder
 
-    def explode(values, colors):
+    def explode(values, colors, keyboard_color=None):
         raise ValueError("unknown mode 'disco'")
 
     monkeypatch.setattr(cli.render, "build", explode)
@@ -110,6 +110,48 @@ def test_apply_is_a_no_op_when_disabled(home, recorder):
     config.update(home=home, enabled=False)
     cli.main(["apply"], home=home, device_factory=factory)
     assert io.writes == []
+
+
+def _first_effect_color(io):
+    """Extract the single colour of the first effect from the last write."""
+    packet = io.writes[-1]
+    # [07 CB C0 03] header + [profile, 01, 01] payload + effect_no + 13-byte
+    # header block + 1 colour-count byte, then colours.
+    offset = 4 + 3 + 1 + 13 + 1
+    return tuple(packet[offset:offset + 3])
+
+
+def test_apply_prefers_keyboard_rgb_over_the_theme_accent(home, recorder):
+    io, factory = recorder
+    kb_path = home / ".local/state/omarchy/current/theme/keyboard.rgb"
+    kb_path.write_text("#123456\n")
+    # Default mode is "accent" — a single static effect painted with
+    # base_color, so its one colour directly reflects the precedence.
+    cli.main(["apply"], home=home, device_factory=factory)
+    assert _first_effect_color(io) == (0x12, 0x34, 0x56)
+
+
+def test_apply_falls_back_to_accent_when_keyboard_rgb_is_absent(home, recorder):
+    io, factory = recorder
+    cli.main(["apply"], home=home, device_factory=factory)
+    assert _first_effect_color(io) == (0xE6, 0x8E, 0x0D)
+
+
+def test_apply_override_still_beats_keyboard_rgb(home, recorder):
+    io, factory = recorder
+    kb_path = home / ".local/state/omarchy/current/theme/keyboard.rgb"
+    kb_path.write_text("#123456\n")
+    config.update(home=home, override="#ff0000")
+    cli.main(["apply"], home=home, device_factory=factory)
+    assert _first_effect_color(io) == (0xFF, 0x00, 0x00)
+
+
+def test_apply_degrades_gracefully_when_keyboard_rgb_is_malformed(home, recorder):
+    io, factory = recorder
+    kb_path = home / ".local/state/omarchy/current/theme/keyboard.rgb"
+    kb_path.write_text("not-a-colour")
+    assert cli.main(["apply"], home=home, device_factory=factory) == 0
+    assert _first_effect_color(io) == (0xE6, 0x8E, 0x0D)
 
 
 def test_color_subcommand_sets_and_clears_the_override(home, recorder):
@@ -246,7 +288,7 @@ def test_effect_subcommand_with_speed_persists_both(home, recorder):
 def test_apply_lets_an_unknown_keycode_error_propagate(home, recorder, monkeypatch):
     io, factory = recorder
 
-    def explode(values, colors):
+    def explode(values, colors, keyboard_color=None):
         raise layout.UnknownKeycodeError("refusing to emit unverified keycodes: 0xff")
 
     monkeypatch.setattr(cli.render, "build", explode)

@@ -18,9 +18,9 @@ def _default_device():
         yield spectrum.Device(io)
 
 
-def apply(values: dict, colors: dict, device) -> None:
+def apply(values: dict, colors: dict, device, keyboard_color=None) -> None:
     """Push the configured mode to the hardware."""
-    effects = render.build(values, colors)  # pure; nothing has touched the device yet
+    effects = render.build(values, colors, keyboard_color)  # pure; nothing has touched the device yet
     device.select_profile(values["profile"])  # own the slot before the first write
     # brightness is opt-in: None ("not managed", the default) leaves whatever
     # level the user already has on the hardware alone instead of stomping
@@ -123,6 +123,7 @@ def main(argv=None, home=None, device_factory=None) -> int:
     except theme.ThemeNotFound as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE
+    keyboard_color = theme.keyboard_rgb(home=home)
 
     if args.command == "status":
         # "effects" is the canonical list of animated effect names, straight
@@ -143,9 +144,9 @@ def main(argv=None, home=None, device_factory=None) -> int:
         result = factory()
         if hasattr(result, "__enter__"):
             with result as device:
-                apply(values, colors, device)
+                apply(values, colors, device, keyboard_color)
         else:
-            apply(values, colors, result)
+            apply(values, colors, result, keyboard_color)
     except spectrum.DeviceNotFound as exc:
         print(
             f"{exc}\nIf the controller is present, run: omarchy-legion-rgb install-udev",

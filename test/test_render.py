@@ -29,6 +29,19 @@ def test_base_color_prefers_an_explicit_override():
     assert render.base_color(values(override="#ff0000"), COLORS) == (255, 0, 0)
 
 
+def test_base_color_prefers_keyboard_rgb_over_the_theme_accent():
+    assert render.base_color(values(), COLORS, keyboard_color=(1, 2, 3)) == (1, 2, 3)
+
+
+def test_base_color_override_still_beats_keyboard_rgb():
+    result = render.base_color(values(override="#ff0000"), COLORS, keyboard_color=(1, 2, 3))
+    assert result == (255, 0, 0)
+
+
+def test_base_color_falls_back_to_accent_when_keyboard_rgb_is_absent():
+    assert render.base_color(values(), COLORS, keyboard_color=None) == ACCENT
+
+
 def test_accent_mode_paints_every_led_one_colour():
     effects = render.build(values(mode="accent"), COLORS)
     assert len(effects) == 1
@@ -77,10 +90,16 @@ def test_palette_mode_covers_every_keyboard_key():
     assert sorted(painted) == sorted(layout.KEYBOARD_KEYS)
 
 
-def test_palette_mode_falls_back_for_theme_colours_it_lacks():
-    effects = render.build(values(mode="palette"), {"accent": "#e68e0d"})
+def test_palette_mode_synthesizes_distinct_colours_when_theme_lacks_named_palette():
+    # This used to fall back to a flat ACCENT for every region — the exact
+    # "boring, one colour" bug this change fixes. A sparse theme (only
+    # accent/foreground/background, Blackgold's real shape) must now produce
+    # distinct region colours instead of collapsing to one.
+    SPARSE = {"accent": "#6E6A58", "foreground": "#ebdbb2", "background": "#0D0D0D"}
+    effects = render.build(values(mode="palette"), SPARSE)
     assert len(effects) == len(layout.REGION_ORDER) + 1
-    assert colors_of(effects[0]) == [ACCENT]
+    region_colors = [colors_of(effect)[0] for effect in effects[:-1]]
+    assert len(set(region_colors)) == len(layout.REGION_ORDER), region_colors
 
 
 def test_build_rejects_an_unknown_mode():
@@ -117,9 +136,13 @@ def test_effect_mode_feeds_the_full_named_palette_by_default():
     ]
 
 
-def test_effect_mode_falls_back_to_the_accent_for_missing_named_colours():
+def test_effect_mode_synthesizes_distinct_colours_for_missing_named_colours():
+    # Previously fell back to [ACCENT] * 6 — a monochrome "animation". Now
+    # the controller gets 6 genuinely distinct colours to cycle through.
     effects = render.build(values(mode="effect", effect="ripple"), COLORS)
-    assert colors_of(effects[0]) == [ACCENT] * 6
+    fed_colors = colors_of(effects[0])
+    assert len(fed_colors) == 6
+    assert len(set(fed_colors)) == 6, fed_colors
 
 
 def test_effect_mode_with_override_pins_a_single_colour():
@@ -156,3 +179,15 @@ def test_effect_mode_still_fits_a_single_report_at_worst_case():
     effects = render.build(values(mode="effect", effect="ripple", speed=4), FULL_PALETTE)
     packet = spectrum.build_effect_packet(7, effects)
     assert len(packet) == spectrum.REPORT_SIZE
+
+
+def test_palette_mode_still_fits_a_single_report_at_worst_case():
+    # palette mode is the largest producer: one effect per region (6) plus
+    # the strip (1) = 7 effects in a single write, versus effect mode's 1.
+    # Region-colour synthesis doesn't change the byte count (still one
+    # 3-byte colour per effect either way), but this pins the actual worst
+    # case rather than assuming it.
+    effects = render.build(values(mode="palette"), FULL_PALETTE)
+    assert len(effects) == 7
+    packet = spectrum.build_effect_packet(7, effects)
+    assert len(packet) <= spectrum.REPORT_SIZE

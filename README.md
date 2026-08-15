@@ -266,10 +266,10 @@ runtime cost — nothing needs to keep running after `apply` returns.
 
 | Mode | Keyboard | Front strip |
 | --- | --- | --- |
-| `accent` | theme accent, solid | theme accent, solid |
-| `layered` | theme accent, solid | theme `muted` colour (dim), solid |
-| `palette` | named theme colours banded across key regions (function/number/upper/home/lower/modifier) | theme accent, solid |
-| `effect` | one of the controller's animated effects (see below), cycling the theme's named palette | same effect, same colours |
+| `accent` | theme accent (or `keyboard.rgb`), solid | theme accent (or `keyboard.rgb`), solid |
+| `layered` | theme accent (or `keyboard.rgb`), solid | theme `muted` colour (dim), solid |
+| `palette` | six synthesised colours banded across key regions (function/number/upper/home/lower/modifier) | theme accent (or `keyboard.rgb`), solid |
+| `effect` | one of the controller's animated effects (see below), cycling a synthesised palette | same effect, same colours |
 
 Setting `color <#rrggbb>` pins an explicit colour that replaces the theme
 accent in whichever mode is active, without changing the mode itself.
@@ -277,18 +277,70 @@ accent in whichever mode is active, without changing the mode itself.
 replaces the multi-colour palette below with that one pinned colour — an
 explicit override is a stronger signal than "look interesting," so it wins.
 
-### `effect` mode's colour source
+### `effect` mode's colour source, and where `palette` mode's colours come from
 
 Most of the controller's animated effects are designed to cycle through
 several colours and look flat given only one — that used to be `effect`
 mode's whole problem: fade in, fade out, one colour. Unless `override` is
-set, `effect` mode now hands the controller the theme's full named palette —
-`red`, `yellow`, `green`, `cyan`, `blue`, `magenta`, in that order — instead
-of just the accent, via `theme.rgb(..., fallback=accent)` per colour so a
-theme missing some of those names still produces a full six-entry list
-rather than erroring (`lib/render.py: build()`). `accent`, `layered`, and
-`palette` modes are unchanged by this — they were already solid-colour
-modes and stay that way.
+set, `effect` mode hands the controller six synthesised colours instead of
+just the accent (`lib/render.py: build()`); `palette` mode uses the same six
+colours, one per key region. `accent` and `layered` modes are unchanged by
+this — they were already single/two-colour modes and stay that way (though
+`base_color` for both now also consults `keyboard.rgb` — see below).
+
+**Where those six colours come from (`lib/palette.py: synthesize()`).** Every
+stock Omarchy theme defines a full named palette — `red`, `yellow`, `green`,
+`cyan`, `blue`, `magenta` — and a theme that defines all six gets them back
+completely unchanged, in that order. Many user-installed themes don't define
+any of them, though — Blackgold, for instance, defines only `accent`,
+`foreground`, and `background`. Looking those six names up with a shared
+fallback (the old behaviour) meant every one of them silently resolved to
+the same colour, so `palette` mode painted the whole keyboard one flat
+colour and `effect` mode fed an "animation" six identical colours to cycle
+through.
+
+For a theme missing some or all of the named palette, `synthesize()` instead:
+
+1. Takes whichever named colours the theme *does* define, verbatim.
+2. Fills the rest from the theme's other anchor colours — `accent`,
+   `foreground`, `muted`, `selection`, `bright_foreground`,
+   `light_foreground`, and `keyboard.rgb` if present — keeping only the ones
+   that are both visibly lit and distinguishable from what's already
+   chosen. `background` is deliberately never used as a source: it's often
+   near-black, and a near-black LED reads as an off key, not a palette
+   colour.
+3. If that still isn't enough, synthesises further colours by rotating the
+   hue (and clamping lightness/saturation into a visible range) of the
+   richest colour found so far, using the stdlib `colorsys` module.
+
+"Distinguishable" is a concrete check, not a hope: a redmean colour-distance
+formula (`lib/palette.py: distance()`, a cheap perceptual-difference
+approximation weighted by how sensitive human vision is to each RGB
+channel) must be at least `MIN_DISTANCE` (90, out of a ~0-765 range) between
+every pair of chosen colours, and every colour's HLS lightness must be at
+least `MIN_LIGHTNESS` (0.18) so nothing reads as an off LED.
+
+For Blackgold's anchors (`accent #6E6A58`, `foreground #ebdbb2`), this
+produces a spread of khaki, cream-gold, and four hue-rotated variants —
+purple, green, maroon, and blue — instead of six copies of khaki.
+
+### `keyboard.rgb`
+
+A theme's directory may contain a `keyboard.rgb` file alongside
+`colors.toml`: a single hex colour (e.g. `#6E6A58`), possibly with
+surrounding whitespace or a trailing newline, that the theme author chose
+for keyboard lighting specifically. Nothing under `/usr/share/omarchy`
+currently reads this file, but it's still theme-author intent, so this
+plugin honours it. It's read from the same theme directory `colors.toml` is
+(v4 state path, falling back to the v3 config path — see below) via
+`theme.keyboard_rgb()`.
+
+`base_color`'s precedence is: an explicit `color <#rrggbb>` override always
+wins outright; otherwise `keyboard.rgb` if the theme ships one; otherwise
+the theme's `accent`; otherwise plain white if neither is available. A
+missing, empty, or malformed `keyboard.rgb` degrades to "not provided"
+rather than raising — a broken `keyboard.rgb` must never stop the lighting
+from working (`theme.read_keyboard_rgb()`).
 
 ### Effect types
 
@@ -355,8 +407,14 @@ reading `currentThemePath` in `/usr/share/omarchy/shell/Commons/Color.qml`.
 
 Relevant keys read from `colors.toml`: `accent` and `muted` (used by
 `layered` mode for the strip), plus the named palette (`red`, `yellow`,
-`green`, `cyan`, `blue`, `magenta`) used by `palette` mode. A theme missing a
-key falls back to a sane default rather than erroring — see `theme.rgb()`.
+`green`, `cyan`, `blue`, `magenta`) and the anchor colours (`foreground`,
+`selection`, `bright_foreground`, `light_foreground`) used to synthesise
+`palette` and `effect` modes' colours when the named palette is incomplete —
+see [`effect` mode's colour source, and where `palette` mode's colours come
+from](#effect-modes-colour-source-and-where-palette-modes-colours-come-from)
+above. A theme missing a key falls back to a sane default rather than
+erroring — see `theme.rgb()`. `keyboard.rgb`, a sibling file rather than a
+`colors.toml` key, is documented in [`keyboard.rgb`](#keyboardrgb) above.
 
 ## Configuration
 
@@ -492,7 +550,8 @@ LegionRgb.qml               picker overlay: static modes + named animated effect
 LegionRgbWidget.qml          bar indicator: shows current mode in its tooltip, opens the picker
 bin/                         CLI and installer scripts; only bin/omarchy-legion-rgb touches the device
 lib/                          spectrum.py (protocol/device I/O), layout.py (verified keycodes),
-                              theme.py (colors.toml), render.py (config+theme -> effect bytes),
+                              theme.py (colors.toml, keyboard.rgb), palette.py (N-colour synthesis),
+                              render.py (config+theme -> effect bytes),
                               config.py, cli.py, udev.py, setup.py (first-run install),
                               notify.py (permission-fix notification)
 hooks/theme-set               re-applies lighting on theme change

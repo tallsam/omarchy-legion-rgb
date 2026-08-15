@@ -53,3 +53,38 @@ def rgb(colors: dict[str, str], key: str, fallback: Color | None = None) -> Colo
             raise KeyError(f"theme has no colour named {key!r}")
         return fallback
     return parse_hex(value, key)
+
+
+def read_keyboard_rgb(path: Path) -> Color | None:
+    """Parse a `keyboard.rgb` file's single hex colour.
+
+    Theme authors may ship this file alongside colors.toml to pick a keyboard
+    colour themselves. It is not part of the documented Omarchy theme
+    contract, so this never raises: a missing file, an empty or
+    whitespace-only file, or malformed contents all degrade to None rather
+    than stopping the lighting from working.
+    """
+    try:
+        text = path.read_text().strip()
+    except OSError:
+        return None
+    if not text:
+        return None
+    try:
+        return parse_hex(text, "keyboard.rgb")
+    except ValueError:
+        return None
+
+
+def keyboard_rgb(home: Path | None = None) -> Color | None:
+    """The theme author's chosen keyboard colour, if the active theme ships one.
+
+    Resolves from the same theme directory `colors_path()` uses (v4 state
+    path, falling back to the v3 config path). Returns None rather than
+    raising when no theme directory can be resolved at all.
+    """
+    try:
+        theme_dir = colors_path(home=home).parent
+    except ThemeNotFound:
+        return None
+    return read_keyboard_rgb(theme_dir / "keyboard.rgb")

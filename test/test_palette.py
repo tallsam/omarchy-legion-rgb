@@ -1,0 +1,119 @@
+from lib import palette
+
+BLACKGOLD_ACCENT = (0x6E, 0x6A, 0x58)
+BLACKGOLD_FOREGROUND = (0xEB, 0xDB, 0xB2)
+
+# A theme's shape when it only defines the bare Omarchy 4 minimum — this is
+# Blackgold's actual shape on this machine: accent, foreground, background,
+# nothing else.
+SPARSE_COLORS = {
+    "accent": "#6E6A58",
+    "foreground": "#ebdbb2",
+    "background": "#0D0D0D",
+}
+
+FULL_COLORS = {
+    "accent": "#e68e0d",
+    "muted": "#333333",
+    "background": "#1e1e2e",
+    "foreground": "#cdd6f4",
+    "red": "#f38ba8",
+    "yellow": "#f9e2af",
+    "green": "#a6e3a1",
+    "cyan": "#94e2d5",
+    "blue": "#89b4fa",
+    "magenta": "#f5c2e7",
+}
+
+
+def test_full_palette_theme_is_returned_unchanged():
+    # The no-regression case: a theme defining all six named colours must
+    # produce exactly those, in PALETTE_NAMES order, untouched by synthesis.
+    result = palette.synthesize(FULL_COLORS, 6, base=(0xE6, 0x8E, 0x0D))
+    assert result == [
+        (0xF3, 0x8B, 0xA8), (0xF9, 0xE2, 0xAF), (0xA6, 0xE3, 0xA1),
+        (0x94, 0xE2, 0xD5), (0x89, 0xB4, 0xFA), (0xF5, 0xC2, 0xE7),
+    ]
+
+
+def test_sparse_theme_produces_distinct_colours_not_copies_of_one():
+    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    assert len(result) == 6
+    assert len(set(result)) == 6, f"expected 6 distinct colours, got {result}"
+
+
+def test_sparse_theme_every_pair_meets_the_minimum_distance():
+    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    for i, a in enumerate(result):
+        for b in result[i + 1:]:
+            assert palette.distance(a, b) >= palette.MIN_DISTANCE, (a, b)
+
+
+def test_no_synthesised_colour_is_effectively_black():
+    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    for color in result:
+        assert palette._lightness(color) >= palette.MIN_LIGHTNESS, color
+
+
+def test_synthesis_prefers_the_themes_own_anchors_first():
+    # Blackgold's accent and foreground are both distinct and lit, so they
+    # should appear verbatim in the result rather than being replaced by
+    # synthesised variants.
+    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    assert BLACKGOLD_ACCENT in result
+    assert BLACKGOLD_FOREGROUND in result
+
+
+def test_synthesis_skips_background_as_a_source():
+    # background is near-black (#0D0D0D) — including it would put an
+    # effectively-off LED in the result.
+    near_black = (0x0D, 0x0D, 0x0D)
+    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    assert near_black not in result
+
+
+def test_synthesis_uses_partial_named_colours_plus_anchors():
+    partial = {**SPARSE_COLORS, "red": "#D35F5F"}
+    result = palette.synthesize(partial, 6, base=BLACKGOLD_ACCENT)
+    assert (0xD3, 0x5F, 0x5F) == result[0]
+    assert len(result) == 6
+    assert len(set(result)) == 6
+
+
+def test_distance_of_identical_colours_is_zero():
+    assert palette.distance((10, 20, 30), (10, 20, 30)) == 0
+
+
+def test_distance_is_symmetric():
+    a, b = (255, 0, 0), (0, 255, 0)
+    assert palette.distance(a, b) == palette.distance(b, a)
+
+
+def test_synthesize_is_deterministic():
+    a = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    b = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    assert a == b
+
+
+# A pale pastel seed with no theme colours at all: preserving the seed's own
+# (high) lightness/saturation when synthesising variants compresses every
+# hue-rotated variant toward white, where redmean distance collapses well
+# under MIN_DISTANCE — an actual bug caught by fuzzing during development,
+# not a hypothetical.
+PASTEL_SEEDS = [
+    (191, 224, 231),
+    (153, 234, 161),
+    (219, 244, 196),
+    (160, 188, 153),
+    (245, 235, 220),
+]
+
+
+def test_synthesis_still_finds_six_distinct_colours_for_a_pastel_seed_and_no_theme_colours():
+    for seed in PASTEL_SEEDS:
+        result = palette.synthesize({}, 6, base=seed)
+        assert len(result) == 6, (seed, result)
+        assert len(set(result)) == 6, (seed, result)
+        for i, a in enumerate(result):
+            for b in result[i + 1:]:
+                assert palette.distance(a, b) >= palette.MIN_DISTANCE, (seed, a, b)
