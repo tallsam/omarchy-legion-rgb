@@ -55,3 +55,25 @@ def test_install_stops_and_returns_the_code_when_a_step_fails(tmp_path):
     result = udev.install(runner=failing_runner, source=source, target_dir=tmp_path / "rules.d")
     assert result == 1
     assert len(calls) == 1
+
+
+def test_install_defaults_to_sudo(tmp_path):
+    runner = FakeRunner()
+    source = tmp_path / "src.rules"
+    source.write_text(udev.rule_text())
+    udev.install(runner=runner, source=source, target_dir=tmp_path / "rules.d")
+    assert all(cmd[0] == "sudo" for cmd in runner.calls)
+
+
+def test_install_uses_pkexec_when_selected():
+    # GUI-triggered path (from a notification action): no terminal for sudo
+    # to prompt in, so pkexec's own graphical prompt is used instead.
+    runner = FakeRunner()
+    source_dir = Path("udev")
+    udev.install(runner=runner, source=source_dir / udev.RULE_NAME, target_dir=Path("/tmp/unused"), elevate="pkexec")
+    assert len(runner.calls) == 3
+    assert all(cmd[0] == "pkexec" for cmd in runner.calls)
+    commands = [" ".join(c) for c in runner.calls]
+    assert any("install" in c for c in commands)
+    assert any("udevadm control --reload-rules" in c for c in commands)
+    assert any("udevadm trigger" in c for c in commands)

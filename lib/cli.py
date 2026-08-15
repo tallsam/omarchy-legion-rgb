@@ -5,7 +5,7 @@ import json
 import sys
 from contextlib import contextmanager
 
-from . import config, layout, render, spectrum, theme
+from . import config, layout, render, setup, spectrum, theme, udev
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -32,7 +32,18 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("apply", help="write the current config to the hardware")
     sub.add_parser("status", help="print resolved config and theme as JSON")
-    sub.add_parser("install-udev", help="install the hidraw access rule")
+
+    udev_parser = sub.add_parser("install-udev", help="install the hidraw access rule")
+    udev_parser.add_argument(
+        "--pkexec",
+        action="store_true",
+        help="use pkexec instead of sudo (for the GUI-triggered notification action; no terminal to prompt in)",
+    )
+
+    sub.add_parser(
+        "setup",
+        help="idempotent first-run install: hooks, menu row, device check (run automatically on first plugin load)",
+    )
 
     mode = sub.add_parser("mode", help="set the mapping mode")
     mode.add_argument("value", choices=config.MODES)
@@ -58,9 +69,12 @@ def main(argv=None, home=None, device_factory=None) -> int:
         return EXIT_USAGE if exc.code is None else int(exc.code)
 
     if args.command == "install-udev":
-        from . import udev
+        return udev.install(elevate="pkexec" if args.pkexec else "sudo")
 
-        return udev.install()
+    if args.command == "setup":
+        code, summary = setup.run(home=home)
+        print(summary)
+        return code
 
     changes = {}
     if args.command == "mode":

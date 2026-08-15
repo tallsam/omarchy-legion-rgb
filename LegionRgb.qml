@@ -309,6 +309,48 @@ Item {
     }
   }
 
+  // First-run self-setup: `omarchy-legion-rgb setup` (lib/setup.py) installs
+  // the hooks and the menu row and checks device permissions, exactly once
+  // ever — guarded by a state marker (provisioning state, not a user
+  // setting, hence ~/.local/state rather than ~/.config) so every start
+  // after the first costs nothing beyond one small async file read: no
+  // process is spawned unless the marker is actually missing. Versioned
+  // (setup-v1) so a future change to what setup does can force a re-run by
+  // bumping the name.
+  property string setupMarkerPath: (Quickshell.env("HOME") || "") + "/.local/state/omarchy-legion-rgb/setup-v1"
+  property bool setupMarkerChecked: false
+  property bool setupMarkerExists: false
+  property bool setupTriggered: false
+
+  function maybeRunSetup() {
+    if (!root.setupMarkerChecked || root.setupMarkerExists || root.setupTriggered) return
+    if (!root.pluginBin) return  // wait for the manifest before resolving the tool path
+    root.setupTriggered = true
+    setupProc.running = true
+  }
+
+  FileView {
+    id: setupMarkerFile
+    path: root.setupMarkerPath
+    printErrors: false
+    onLoaded: { root.setupMarkerExists = true; root.setupMarkerChecked = true }
+    onLoadFailed: { root.setupMarkerExists = false; root.setupMarkerChecked = true }
+  }
+
+  onSetupMarkerCheckedChanged: root.maybeRunSetup()
+
+  // Detached from the shell's perspective the moment it starts — `running`
+  // just launches it, onExited only reports back, so this never blocks the
+  // UI thread the way a synchronous call would.
+  Process {
+    id: setupProc
+    command: ["bash", "-lc", root.tool("omarchy-legion-rgb") + " setup"]
+    onExited: function(exitCode) {
+      if (exitCode !== 0)
+        root.notifyFailure("First-run setup had a problem (exit code " + exitCode + ") — run 'omarchy-legion-rgb setup' to retry")
+    }
+  }
+
   // Self-install the menu row into the user's menu extension. The plugin owns
   // its menu entry so it survives core upgrades; keepLoaded mounts this
   // overlay at shell startup, so the row appears as soon as the plugin is
@@ -317,6 +359,7 @@ Item {
   // Component.onCompleted.
   property bool menuRowInstalled: false
   onPluginBinChanged: {
+    root.maybeRunSetup()
     if (!root.menuRowInstalled && root.pluginBin) {
       root.menuRowInstalled = true
       Util.execDetached(root.tool("omarchy-legion-rgb-menu-install"))

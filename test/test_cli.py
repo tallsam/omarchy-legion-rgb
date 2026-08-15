@@ -203,3 +203,40 @@ def test_apply_lets_an_unknown_keycode_error_propagate(home, recorder, monkeypat
     monkeypatch.setattr(cli.render, "build", explode)
     with pytest.raises(layout.UnknownKeycodeError):
         cli.main(["apply"], home=home, device_factory=factory)
+
+
+def test_install_udev_subcommand_defaults_to_sudo(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cli.udev, "install", lambda **kwargs: calls.append(kwargs) or 0)
+    assert cli.main(["install-udev"]) == 0
+    assert calls == [{"elevate": "sudo"}]
+
+
+def test_install_udev_subcommand_pkexec_flag_selects_pkexec(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cli.udev, "install", lambda **kwargs: calls.append(kwargs) or 0)
+    assert cli.main(["install-udev", "--pkexec"]) == 0
+    assert calls == [{"elevate": "pkexec"}]
+
+
+def test_setup_subcommand_prints_the_summary_and_returns_its_exit_code(capsys, monkeypatch):
+    monkeypatch.setattr(cli.setup, "run", lambda **kwargs: (0, "hooks: installed"))
+    assert cli.main(["setup"]) == 0
+    assert "hooks: installed" in capsys.readouterr().out
+
+
+def test_setup_subcommand_propagates_a_nonzero_exit_code(capsys, monkeypatch):
+    monkeypatch.setattr(cli.setup, "run", lambda **kwargs: (1, "hooks: FAILED"))
+    assert cli.main(["setup"]) == 1
+
+
+def test_setup_subcommand_passes_home_through(tmp_path, monkeypatch):
+    received = {}
+
+    def fake_run(**kwargs):
+        received.update(kwargs)
+        return (0, "ok")
+
+    monkeypatch.setattr(cli.setup, "run", fake_run)
+    cli.main(["setup"], home=tmp_path)
+    assert received["home"] == tmp_path

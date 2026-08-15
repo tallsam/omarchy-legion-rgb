@@ -77,21 +77,24 @@ into its plugin directory — edits here take effect without reinstalling.
 # 1. Symlink the plugin into place
 ln -s "$(pwd)" ~/.config/omarchy/plugins/sam.legion-rgb
 
-# 2. Grant the logged-in user access to the hidraw device
-./bin/omarchy-legion-rgb install-udev
-
-# 3. Install the theme-change and boot hooks
-./bin/omarchy-legion-rgb-install-hooks
-
-# 4. Add the picker to the Omarchy menu (Style > Legion RGB)
-./bin/omarchy-legion-rgb-menu-install
-
-# 5. Tell the running shell about the plugin dropped in by hand, then enable it
+# 2. Tell the running shell about the plugin dropped in by hand, then enable it
 omarchy-shell shell rescanPlugins
 omarchy plugin enable sam.legion-rgb
 ```
 
-Step 5 is the platform's documented procedure for a hand-installed plugin
+That's the whole install. The plugin sets itself up the first time its QML
+loads: `LegionRgb.qml` runs `omarchy-legion-rgb setup` once — guarded by a
+marker at `~/.local/state/omarchy-legion-rgb/setup-v1`, checked in QML
+before anything is spawned, so every start after the first costs nothing.
+`setup` installs the theme-change and boot hooks, adds the picker to the
+Omarchy menu (Style > Legion RGB), and checks whether the logged-in user can
+already write to the hidraw device. If not — the common case on a machine
+that's never run `install-udev` — it sends a desktop notification; clicking
+it runs the udev install via `pkexec`, which prompts graphically for a
+password. See [`setup` and the permission notification](#setup-and-the-permission-notification)
+below for exactly what that does and doesn't cover.
+
+Step 2 is the platform's documented procedure for a hand-installed plugin
 (`/usr/share/omarchy/shell/README.md`, "Installing by hand"): a plugin
 placed directly under `~/.config/omarchy/plugins/<id>/` isn't in the shell's
 in-memory registry until `rescanPlugins` walks the directory again, and
@@ -108,14 +111,51 @@ this is easy to get wrong silently. Confirmed by reading
 `services/PluginRegistry.qml` (`isEnabled`/`setEnabled`) and `shell.qml`'s
 `summon`/`toggle`/`enablePlugin` IPC handlers directly, not just the docs.
 
-Steps 2–4 are idempotent — rerunning any of them is safe and leaves exactly
-one copy of whatever it installs — and each has a `--remove`/`--uninstall`
-counterpart for `install-hooks` and `menu-install`; the udev rule is removed
-with `sudo rm /etc/udev/rules.d/99-legion-spectrum.rules`. Step 1 (`ln -s`)
-is not idempotent — it fails with "File exists" on a second run; if you need
-to redo it, `rm` the existing symlink first. Step 5 is effectively idempotent
-in outcome (enabling an already-enabled plugin is a no-op), though
-`rescanPlugins` re-walks and hot-reloads every run rather than skipping work.
+Step 1 (`ln -s`) is not idempotent — it fails with "File exists" on a second
+run; if you need to redo it, `rm` the existing symlink first. Step 2
+(enable) is effectively idempotent in outcome (enabling an already-enabled
+plugin is a no-op), though `rescanPlugins` re-walks and hot-reloads every
+run rather than skipping work.
+
+### `setup` and the permission notification
+
+`setup` (`lib/setup.py`) is what step 2 above triggers automatically, and is
+also runnable by hand: `./bin/omarchy-legion-rgb setup`. It's idempotent —
+rerunning it, on its own or via a fresh plugin load after bumping the marker
+name, is always safe and leaves exactly one copy of whatever it installs —
+and it shells out to the same installer scripts documented in [Manual
+install](#manual-install-escape-hatches) below rather than duplicating their
+logic.
+
+It exits `0` once hooks and the menu row are installed, even if the udev
+rule is still missing — that part isn't something `setup` can fix silently,
+since granting hidraw access needs a password prompt a headless first-load
+call has no terminal to show. Instead, when the device is present but not
+writable, `setup` sends a critical desktop notification with a one-click
+action (via `omarchy-notification-send --exec`, the same mechanism Omarchy's
+own first-run invites use — see
+`/usr/share/omarchy/install/user/first-run/setup-fingerprint.hook`):
+clicking the notification runs `omarchy-legion-rgb install-udev --pkexec`,
+which prompts graphically through `pkexec` rather than needing a terminal
+for `sudo`. If the device doesn't match `048d:c988` at all (wrong machine,
+or the kernel driver hasn't bound yet), no notification is sent — there's
+nothing to grant permission on.
+
+### Manual install (escape hatches)
+
+The individual steps `setup` performs stay available on their own — useful
+to run one ahead of first load, retry one that failed, or skip waiting for
+the notification:
+
+```bash
+./bin/omarchy-legion-rgb install-udev          # grant hidraw access (sudo; --pkexec for a GUI prompt)
+./bin/omarchy-legion-rgb-install-hooks         # theme-change and boot hooks
+./bin/omarchy-legion-rgb-menu-install          # Style > Legion RGB menu row
+```
+
+Each is idempotent and has a `--remove`/`--uninstall` counterpart for
+`install-hooks` and `menu-install`; the udev rule is removed with `sudo rm
+/etc/udev/rules.d/99-legion-spectrum.rules`.
 
 ### The bar widget will be placed automatically
 
@@ -123,7 +163,7 @@ in outcome (enabling an already-enabled plugin is a no-op), though
 plugin that declares a `bar-widget` kind causes Omarchy to add it to the
 user's bar automatically — this is standard Omarchy behaviour for that
 plugin kind, and **there is no supported flag to opt out of it**. Enabling
-this plugin (step 5 above) will therefore put a small tinted keyboard-icon
+this plugin (step 2 above) will therefore put a small tinted keyboard-icon
 indicator in your bar showing the current mode; clicking it opens the
 picker.
 
@@ -165,7 +205,8 @@ omarchy-legion-rgb mode <name>               accent | layered | palette | effect
 omarchy-legion-rgb color <#rrggbb|clear>     set or clear the manual colour override
 omarchy-legion-rgb brightness <0-9>          set brightness
 omarchy-legion-rgb effect <name> [speed]     set the effect used by `effect` mode; speed 0-4
-omarchy-legion-rgb install-udev              install the hidraw access rule (uses sudo)
+omarchy-legion-rgb install-udev [--pkexec]   install the hidraw access rule (sudo, or pkexec for a GUI prompt)
+omarchy-legion-rgb setup                     idempotent first-run install: hooks, menu row, device check
 ```
 
 `mode`, `color`, `brightness`, and `effect` update
@@ -176,13 +217,20 @@ Exit codes: `0` success, `2` bad usage or invalid value, `3` no controller
 found or `/dev/hidraw0` not writable.
 
 Two exceptions to that list: `install-udev` propagates whatever exit code the
-failing `sudo install`/`udevadm` subprocess returned (see `lib/udev.py:
-install()`), which need not be `0`/`2`/`3` — e.g. `1` if a step fails. And an
-unverified keycode reaching the point where it would be written
-(`layout.UnknownKeycodeError`) is deliberately let through as an uncaught
-exception, exiting `1` with a Python traceback rather than a clean message —
-this is an implementation invariant violation, not a user-facing error, and
-is not meant to be masked. See `lib/cli.py: main()`.
+failing `sudo`/`pkexec install`/`udevadm` subprocess returned (see
+`lib/udev.py: install()`), which need not be `0`/`2`/`3` — e.g. `1` if a step
+fails. And an unverified keycode reaching the point where it would be
+written (`layout.UnknownKeycodeError`) is deliberately let through as an
+uncaught exception, exiting `1` with a Python traceback rather than a clean
+message — this is an implementation invariant violation, not a user-facing
+error, and is not meant to be masked. See `lib/cli.py: main()`.
+
+`setup` (`lib/setup.py`) has its own exit convention, documented in
+[`setup` and the permission notification](#setup-and-the-permission-notification):
+`0` once hooks and the menu row are installed, regardless of whether the
+udev rule is still missing (that's reported and, when fixable, offered via
+notification — not treated as `setup`'s own failure); non-zero only if
+installing the hooks or the menu row itself failed.
 
 ## The four modes
 
@@ -264,6 +312,7 @@ read it before the Quickshell process exists.
 | --- | --- | --- |
 | Theme change | `~/.config/omarchy/hooks/theme-set.d/50-legion-rgb.sh` | re-applies the current mode with the new theme colours, only if `followTheme` is true |
 | Desktop start | `~/.config/omarchy/hooks/post-boot.d/50-legion-rgb.sh` | re-asserts slot 7, brightness, and effect |
+| First plugin load | `LegionRgb.qml`, once (marker-gated) | runs `omarchy-legion-rgb setup`: installs the two hooks above, the menu row, and checks/notifies about device permission |
 
 Both hooks are written to never abort the hook chain: `apply`'s stdout and
 stderr are discarded and its exit code is ignored (`|| true`), and each hook
@@ -307,7 +356,11 @@ This means the udev rule either isn't installed or hasn't applied yet.
    ./bin/omarchy-legion-rgb install-udev
    ```
    This runs `sudo install`, `sudo udevadm control --reload-rules`, and
-   `sudo udevadm trigger -s hidraw`, so it will prompt for a password.
+   `sudo udevadm trigger -s hidraw`, so it will prompt for a password. If the
+   plugin already ran its first-load `setup` and found the device present
+   but not writable, it will have sent a desktop notification instead —
+   clicking it does the same thing via `install-udev --pkexec`, prompting
+   graphically rather than needing a terminal.
 
 3. Check the device permissions directly:
    ```bash
@@ -353,7 +406,8 @@ LegionRgbWidget.qml          bar indicator: shows current mode, tinted, opens th
 bin/                         CLI and installer scripts; only bin/omarchy-legion-rgb touches the device
 lib/                          spectrum.py (protocol/device I/O), layout.py (verified keycodes),
                               theme.py (colors.toml), render.py (config+theme -> effect bytes),
-                              config.py, cli.py, udev.py
+                              config.py, cli.py, udev.py, setup.py (first-run install),
+                              notify.py (permission-fix notification)
 hooks/theme-set               re-applies lighting on theme change
 hooks/post-boot                re-applies lighting on desktop start
 udev/99-legion-spectrum.rules  hidraw access rule, installed by install-udev
