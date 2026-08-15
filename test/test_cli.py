@@ -1,4 +1,5 @@
 import json
+import os
 from contextlib import contextmanager
 
 import pytest
@@ -43,6 +44,27 @@ def test_apply_writes_to_the_configured_profile_only(home, recorder):
     effect_writes = [w for w in io.writes if w[1] == spectrum.OP_EFFECT_CHANGE]
     assert len(effect_writes) == 1
     assert effect_writes[0][4] == 7
+
+    # The brightness write (0xCE) lands wherever the currently-selected slot
+    # is, so it must not go out until after we've selected slot 7 (0xC8).
+    profile_change_index = next(
+        i for i, (_, data) in enumerate(io.events) if data[1] == spectrum.OP_PROFILE_CHANGE
+    )
+    brightness_index = next(
+        i for i, (_, data) in enumerate(io.events) if data[1] == spectrum.OP_BRIGHTNESS
+    )
+    assert profile_change_index < brightness_index
+
+
+def test_apply_makes_no_device_writes_when_render_build_fails(home, recorder, monkeypatch):
+    io, factory = recorder
+
+    def explode(values, colors):
+        raise ValueError("unknown mode 'disco'")
+
+    monkeypatch.setattr(cli.render, "build", explode)
+    assert cli.main(["apply"], home=home, device_factory=factory) == 2
+    assert io.writes == []
 
 
 def test_apply_is_a_no_op_when_disabled(home, recorder):
@@ -99,7 +121,49 @@ def test_apply_with_an_invalid_stored_profile_exits_2_instead_of_raising(home, r
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps({**config.DEFAULTS, "profile": 99}))
     assert cli.main(["apply"], home=home, device_factory=factory) == 2
+
+
+def test_apply_exits_2_instead_of_raising_when_stored_profile_is_a_string(home, recorder, capsys):
+    io, factory = recorder
+    target = config.path(home=home)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({**config.DEFAULTS, "profile": "7"}))
+    assert cli.main(["apply"], home=home, device_factory=factory) == 2
     assert "profile" in capsys.readouterr().err
+
+
+def test_apply_exits_2_instead_of_raising_when_stored_brightness_is_a_float(home, recorder, capsys):
+    io, factory = recorder
+    target = config.path(home=home)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({**config.DEFAULTS, "brightness": 1.5}))
+    assert cli.main(["apply"], home=home, device_factory=factory) == 2
+    assert "brightness" in capsys.readouterr().err
+
+
+def test_apply_exits_2_instead_of_raising_when_stored_effect_is_unknown(home, recorder, capsys):
+    io, factory = recorder
+    target = config.path(home=home)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({**config.DEFAULTS, "mode": "effect", "effect": "nope"}))
+    assert cli.main(["apply"], home=home, device_factory=factory) == 2
+    assert "effect" in capsys.readouterr().err
+
+
+def test_apply_does_not_crash_when_the_config_file_is_unreadable(home, recorder):
+    if os.getuid() == 0:
+        pytest.skip("test requires non-root user")
+    io, factory = recorder
+    target = config.path(home=home)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({**config.DEFAULTS, "profile": 99}))
+    os.chmod(target, 0o000)
+    try:
+        # Unreadable is treated like a missing file: load() falls back to
+        # DEFAULTS rather than raising or letting PermissionError escape.
+        assert cli.main(["apply"], home=home, device_factory=factory) == 0
+    finally:
+        os.chmod(target, 0o644)
 
 
 def test_apply_works_through_a_context_manager_device_factory(home):

@@ -20,8 +20,10 @@ def _default_device():
 
 def apply(values: dict, colors: dict, device) -> None:
     """Push the configured mode to the hardware."""
+    effects = render.build(values, colors)  # pure; nothing has touched the device yet
+    device.select_profile(values["profile"])  # own the slot before the first write
     device.set_brightness(values["brightness"])
-    device.write_effects(values["profile"], render.build(values, colors))
+    device.write_effects(values["profile"], effects)
 
 
 def _parser() -> argparse.ArgumentParser:

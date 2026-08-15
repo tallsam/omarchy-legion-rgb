@@ -41,7 +41,9 @@ def load(home: Path | None = None) -> dict:
     values = dict(DEFAULTS)
     try:
         stored = json.loads(target.read_text())
-    except FileNotFoundError:
+    except OSError:
+        # Missing file, unreadable file (e.g. permission denied), etc. — all
+        # treated the same as "no config yet": fall back to DEFAULTS.
         return values
     except json.JSONDecodeError:
         # Warn but do not modify the file — backup happens in save() if needed
@@ -49,7 +51,10 @@ def load(home: Path | None = None) -> dict:
         return values
     if isinstance(stored, dict):
         values.update({k: v for k, v in stored.items() if k in DEFAULTS})
-    return values
+    # A file that parsed but holds bad values (wrong type, out of range) must
+    # not silently reach the device or the caller — the caller decides how
+    # to report InvalidConfig (cli.py already turns it into a clean exit 2).
+    return validate(values)
 
 
 def save(values: dict, home: Path | None = None) -> None:
@@ -72,26 +77,33 @@ def save(values: dict, home: Path | None = None) -> None:
     target.write_text(json.dumps(values, indent=2) + "\n")
 
 
+def _int_in_range(values: dict, key: str, low: int, high: int) -> None:
+    value = values.get(key)
+    # bool is a subclass of int in Python — reject it explicitly so
+    # {"profile": true} doesn't sail through as profile 1.
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise InvalidConfig(f"{key} must be an integer {low}-{high}")
+    if not low <= value <= high:
+        raise InvalidConfig(f"{key} must be {low}-{high}")
+
+
 def validate(values: dict) -> dict:
     from . import spectrum
 
-    if not isinstance(values["enabled"], bool):
+    if not isinstance(values.get("enabled"), bool):
         raise InvalidConfig("enabled must be true or false")
-    if not isinstance(values["followTheme"], bool):
+    if not isinstance(values.get("followTheme"), bool):
         raise InvalidConfig("followTheme must be true or false")
-    if values["mode"] not in MODES:
+    if values.get("mode") not in MODES:
         raise InvalidConfig(f"mode must be one of {', '.join(MODES)}")
-    if values["effect"] not in spectrum.ANIMATED_EFFECTS:
+    if values.get("effect") not in spectrum.ANIMATED_EFFECTS:
         raise InvalidConfig(
             f"effect must be one of {', '.join(spectrum.ANIMATED_EFFECTS)}"
         )
-    if not 1 <= values["profile"] <= 7:
-        raise InvalidConfig("profile must be 1-7")
-    if not 0 <= values["brightness"] <= 9:
-        raise InvalidConfig("brightness must be 0-9")
-    if not 0 <= values["speed"] <= 4:
-        raise InvalidConfig("speed must be 0-4")
-    override = values["override"]
+    _int_in_range(values, "profile", 1, 7)
+    _int_in_range(values, "brightness", 0, 9)
+    _int_in_range(values, "speed", 0, 4)
+    override = values.get("override")
     if override is not None and not _HEX.match(str(override)):
         raise InvalidConfig("override must be #rrggbb or null")
     return values

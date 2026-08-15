@@ -80,6 +80,7 @@ def test_palette_mode_covers_every_keyboard_key():
 def test_palette_mode_falls_back_for_theme_colours_it_lacks():
     effects = render.build(values(mode="palette"), {"accent": "#e68e0d"})
     assert len(effects) == len(layout.REGION_ORDER) + 1
+    assert colors_of(effects[0]) == [ACCENT]
 
 
 def test_build_rejects_an_unknown_mode():
