@@ -57,3 +57,13 @@ def test_rgb_uses_the_fallback_for_a_missing_key():
 def test_rgb_raises_for_a_missing_key_with_no_fallback():
     with pytest.raises(KeyError):
         theme.rgb({}, "accent")
+
+
+def test_rgb_raises_on_three_digit_hex():
+    with pytest.raises(ValueError, match="accent"):
+        theme.rgb({"accent": "#fff"}, "accent")
+
+
+def test_rgb_raises_on_non_hex_string():
+    with pytest.raises(ValueError, match="red"):
+        theme.rgb({"red": "red"}, "red")

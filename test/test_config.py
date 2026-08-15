@@ -54,3 +54,33 @@ def test_load_falls_back_to_defaults_on_corrupt_json(tmp_path):
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text("{not json")
     assert config.load(home=tmp_path) == config.DEFAULTS
+
+
+def test_update_backs_up_and_warns_on_malformed_json(tmp_path, capsys):
+    target = config.path(home=tmp_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    bad_content = '{"mode": "effect", this is broken'
+    target.write_text(bad_content)
+
+    # Update should succeed despite malformed file
+    config.update(home=tmp_path, brightness=5)
+
+    # Backup should exist with original content
+    backup = target.parent / "legion-rgb.json.bak"
+    assert backup.exists()
+    assert backup.read_text() == bad_content
+
+    # Warning should be printed to stderr
+    captured = capsys.readouterr()
+    assert str(target) in captured.err
+    assert "malformed" in captured.err.lower() or "corrupt" in captured.err.lower()
+
+
+def test_validate_rejects_non_bool_enabled(tmp_path):
+    with pytest.raises(config.InvalidConfig, match="enabled"):
+        config.update(home=tmp_path, enabled="yes")
+
+
+def test_validate_rejects_non_bool_followTheme(tmp_path):
+    with pytest.raises(config.InvalidConfig, match="followTheme"):
+        config.update(home=tmp_path, followTheme="on")

@@ -42,4 +42,6 @@ def rgb(colors: dict[str, str], key: str, fallback: Color | None = None) -> Colo
             raise KeyError(f"theme has no colour named {key!r}")
         return fallback
     text = value.lstrip("#")
+    if len(text) != 6 or not all(c in "0123456789abcdefABCDEF" for c in text):
+        raise ValueError(f"theme color {key!r} has malformed hex: {value!r}")
     return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))

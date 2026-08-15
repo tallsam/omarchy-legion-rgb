@@ -6,6 +6,7 @@ Quickshell process exists.
 
 import json
 import re
+import sys
 from pathlib import Path
 
 CONFIG_PATH = Path(".config/omarchy/legion-rgb.json")
@@ -39,7 +40,13 @@ def load(home: Path | None = None) -> dict:
     values = dict(DEFAULTS)
     try:
         stored = json.loads(target.read_text())
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
+        return values
+    except json.JSONDecodeError:
+        # Back up the malformed file and warn
+        backup = target.parent / "legion-rgb.json.bak"
+        target.rename(backup)
+        print(f"Warning: malformed JSON in {target}, backed up to {backup}", file=sys.stderr)
         return values
     if isinstance(stored, dict):
         values.update({k: v for k, v in stored.items() if k in DEFAULTS})
@@ -55,6 +62,10 @@ def save(values: dict, home: Path | None = None) -> None:
 def validate(values: dict) -> dict:
     from . import spectrum
 
+    if not isinstance(values["enabled"], bool):
+        raise InvalidConfig("enabled must be true or false")
+    if not isinstance(values["followTheme"], bool):
+        raise InvalidConfig("followTheme must be true or false")
     if values["mode"] not in MODES:
         raise InvalidConfig(f"mode must be one of {', '.join(MODES)}")
     if values["effect"] not in spectrum.ANIMATED_EFFECTS:
