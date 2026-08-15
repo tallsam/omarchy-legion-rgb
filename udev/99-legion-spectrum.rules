@@ -1,0 +1,3 @@
+# Lenovo Legion Spectrum keyboard controller (ITE 8258).
+# Grants the locally logged-in user access to the vendor HID interface.
+KERNEL=="hidraw*", ATTRS{idVendor}=="048d", ATTRS{idProduct}=="c988", MODE="0660", GROUP="input", TAG+="uaccess"
