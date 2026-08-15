@@ -56,24 +56,86 @@ def test_load_falls_back_to_defaults_on_corrupt_json(tmp_path):
     assert config.load(home=tmp_path) == config.DEFAULTS
 
 
-def test_update_backs_up_and_warns_on_malformed_json(tmp_path, capsys):
+def test_load_on_malformed_json_is_side_effect_free(tmp_path, capsys):
+    # load() should warn but leave file unchanged, create no backup
     target = config.path(home=tmp_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     bad_content = '{"mode": "effect", this is broken'
     target.write_text(bad_content)
 
-    # Update should succeed despite malformed file
+    # Plain load() is read-only
+    result = config.load(home=tmp_path)
+    assert result == config.DEFAULTS
+
+    # File still exists unchanged
+    assert target.exists()
+    assert target.read_text() == bad_content
+
+    # No backup created yet
+    backup = target.parent / "legion-rgb.json.bak"
+    assert not backup.exists()
+
+    # Warning printed to stderr
+    captured = capsys.readouterr()
+    assert "malformed" in captured.err.lower()
+
+
+def test_update_backs_up_malformed_and_overwrites(tmp_path, capsys):
+    target = config.path(home=tmp_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    bad_content = '{"mode": "effect", this is broken'
+    target.write_text(bad_content)
+
+    # Update should succeed despite malformed file — load() returns defaults,
+    # validation passes, save() creates backup then writes new config
     config.update(home=tmp_path, brightness=5)
 
-    # Backup should exist with original content
+    # Original backed up with intact content
     backup = target.parent / "legion-rgb.json.bak"
     assert backup.exists()
     assert backup.read_text() == bad_content
 
-    # Warning should be printed to stderr
-    captured = capsys.readouterr()
-    assert str(target) in captured.err
-    assert "malformed" in captured.err.lower() or "corrupt" in captured.err.lower()
+    # New config written
+    loaded = config.load(home=tmp_path)
+    assert loaded["brightness"] == 5
+
+
+def test_update_that_fails_validation_leaves_malformed_file_untouched(tmp_path):
+    target = config.path(home=tmp_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    bad_content = '{"mode": "effect", this is broken'
+    target.write_text(bad_content)
+
+    # Update fails validation before reaching save()
+    with pytest.raises(config.InvalidConfig):
+        config.update(home=tmp_path, mode="disco")
+
+    # Original file unchanged, no backup created
+    assert target.read_text() == bad_content
+    backup = target.parent / "legion-rgb.json.bak"
+    assert not backup.exists()
+
+
+def test_second_corruption_does_not_clobber_first_backup(tmp_path):
+    target = config.path(home=tmp_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    first_content = '{"mode": "effect", this is broken'
+    target.write_text(first_content)
+
+    # First update creates backup
+    config.update(home=tmp_path, brightness=5)
+    backup = target.parent / "legion-rgb.json.bak"
+    assert backup.read_text() == first_content
+
+    # Corrupt the file again with different content
+    second_content = '{"profile": 99, also broken'
+    target.write_text(second_content)
+
+    # Second update — backup already exists, so it's not overwritten
+    config.update(home=tmp_path, brightness=6)
+
+    # First backup preserved, second corruption lost
+    assert backup.read_text() == first_content
 
 
 def test_validate_rejects_non_bool_enabled(tmp_path):

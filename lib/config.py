@@ -6,6 +6,7 @@ Quickshell process exists.
 
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -43,10 +44,8 @@ def load(home: Path | None = None) -> dict:
     except FileNotFoundError:
         return values
     except json.JSONDecodeError:
-        # Back up the malformed file and warn
-        backup = target.parent / "legion-rgb.json.bak"
-        target.rename(backup)
-        print(f"Warning: malformed JSON in {target}, backed up to {backup}", file=sys.stderr)
+        # Warn but do not modify the file — backup happens in save() if needed
+        print(f"Warning: malformed JSON in {target}", file=sys.stderr)
         return values
     if isinstance(stored, dict):
         values.update({k: v for k, v in stored.items() if k in DEFAULTS})
@@ -56,6 +55,16 @@ def load(home: Path | None = None) -> dict:
 def save(values: dict, home: Path | None = None) -> None:
     target = path(home)
     target.parent.mkdir(parents=True, exist_ok=True)
+
+    # If target exists and contains invalid JSON, back it up before overwriting
+    backup = target.parent / "legion-rgb.json.bak"
+    if target.exists() and not backup.exists():
+        try:
+            json.loads(target.read_text())
+        except json.JSONDecodeError:
+            # File exists but is malformed — preserve it
+            shutil.copy2(target, backup)
+
     target.write_text(json.dumps(values, indent=2) + "\n")
 
 
