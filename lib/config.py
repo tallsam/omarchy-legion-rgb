@@ -64,6 +64,10 @@ def save(values: dict, home: Path | None = None) -> None:
         except json.JSONDecodeError:
             # File exists but is malformed — preserve it
             shutil.copy2(target, backup)
+        except OSError:
+            # File exists but cannot be read (permission denied, etc.)
+            # Skip backup and proceed with write
+            pass
 
     target.write_text(json.dumps(values, indent=2) + "\n")
 

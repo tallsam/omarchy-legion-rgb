@@ -1,4 +1,5 @@
 import json
+import os
 import pytest
 from lib import config
 
@@ -146,3 +147,25 @@ def test_validate_rejects_non_bool_enabled(tmp_path):
 def test_validate_rejects_non_bool_followTheme(tmp_path):
     with pytest.raises(config.InvalidConfig, match="followTheme"):
         config.update(home=tmp_path, followTheme="on")
+
+
+def test_save_succeeds_on_write_only_existing_file(tmp_path):
+    # Skip if running as root — permission bits are bypassed
+    if os.getuid() == 0:
+        pytest.skip("test requires non-root user")
+
+    target = config.path(home=tmp_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    # Create file with write-only permissions (not readable)
+    target.write_text("old content")
+    os.chmod(target, 0o200)
+
+    # save() should complete successfully despite unreadable target
+    config.save({"mode": "effect", "brightness": 7}, home=tmp_path)
+
+    # Restore read permissions to verify the new contents landed
+    os.chmod(target, 0o644)
+    loaded = config.load(home=tmp_path)
+    assert loaded["mode"] == "effect"
+    assert loaded["brightness"] == 7
