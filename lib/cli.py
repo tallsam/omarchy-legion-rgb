@@ -1,0 +1,108 @@
+"""Command line interface. QML and hooks call this; nothing else talks to the device."""
+
+import argparse
+import json
+import sys
+from contextlib import contextmanager
+
+from . import config, render, spectrum, theme
+
+EXIT_OK = 0
+EXIT_USAGE = 2
+EXIT_NO_DEVICE = 3
+
+
+@contextmanager
+def _default_device():
+    with spectrum.HidIo() as io:
+        yield spectrum.Device(io)
+
+
+def apply(values: dict, colors: dict, device) -> None:
+    """Push the configured mode to the hardware."""
+    device.set_brightness(values["brightness"])
+    device.write_effects(values["profile"], render.build(values, colors))
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="omarchy-legion-rgb")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("apply", help="write the current config to the hardware")
+    sub.add_parser("status", help="print resolved config and theme as JSON")
+    sub.add_parser("install-udev", help="install the hidraw access rule")
+
+    mode = sub.add_parser("mode", help="set the mapping mode")
+    mode.add_argument("value", choices=config.MODES)
+
+    color = sub.add_parser("color", help="set or clear the manual override")
+    color.add_argument("value", help="#rrggbb, or 'clear'")
+
+    brightness = sub.add_parser("brightness", help="set brightness 0-9")
+    brightness.add_argument("value", type=int)
+
+    effect = sub.add_parser("effect", help="set the animated effect")
+    effect.add_argument("value", choices=spectrum.ANIMATED_EFFECTS)
+    effect.add_argument("speed", nargs="?", type=int, default=None)
+
+    return parser
+
+
+def main(argv=None, home=None, device_factory=None) -> int:
+    parser = _parser()
+    try:
+        args = parser.parse_args(argv if argv is not None else sys.argv[1:])
+    except SystemExit as exc:
+        return int(exc.code or EXIT_USAGE)
+
+    if args.command == "install-udev":
+        from . import udev
+
+        return udev.install()
+
+    changes = {}
+    if args.command == "mode":
+        changes["mode"] = args.value
+    elif args.command == "color":
+        changes["override"] = None if args.value == "clear" else args.value
+    elif args.command == "brightness":
+        changes["brightness"] = args.value
+    elif args.command == "effect":
+        changes["effect"] = args.value
+        if args.speed is not None:
+            changes["speed"] = args.speed
+
+    try:
+        values = config.update(home=home, **changes) if changes else config.load(home=home)
+    except config.InvalidConfig as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
+
+    try:
+        colors = theme.load(theme.colors_path(home=home))
+    except theme.ThemeNotFound as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_USAGE
+
+    if args.command == "status":
+        print(json.dumps({**values, "accent": colors.get("accent")}, indent=2))
+        return EXIT_OK
+
+    if not values["enabled"]:
+        return EXIT_OK
+
+    factory = device_factory or _default_device
+    try:
+        result = factory()
+        if hasattr(result, "__enter__"):
+            with result as device:
+                apply(values, colors, device)
+        else:
+            apply(values, colors, result)
+    except spectrum.DeviceNotFound as exc:
+        print(
+            f"{exc}\nIf the controller is present, run: omarchy-legion-rgb install-udev",
+            file=sys.stderr,
+        )
+        return EXIT_NO_DEVICE
+    return EXIT_OK

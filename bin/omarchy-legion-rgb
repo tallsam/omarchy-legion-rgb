@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+
+# omarchy:summary=Control the Legion Spectrum keyboard and front strip lighting
+# omarchy:group=legion-rgb
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from lib.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())
