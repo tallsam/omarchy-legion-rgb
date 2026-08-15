@@ -117,3 +117,68 @@ def test_synthesis_still_finds_six_distinct_colours_for_a_pastel_seed_and_no_the
         for i, a in enumerate(result):
             for b in result[i + 1:]:
                 assert palette.distance(a, b) >= palette.MIN_DISTANCE, (seed, a, b)
+
+
+# -- tonal-first synthesis: lightness/saturation as the primary axis -----
+#
+# The approved spec for this feature is a concrete preview the user chose
+# Blackgold's synthesised palette on: every one of the six colours sits in
+# the gold/khaki family (hue 43-50 degrees), a *tonal* spread, not a hue
+# spread. Hue rotation is a last resort, small nudges only, never enough to
+# land on a colour a person would call an unrelated hue (e.g. "purple").
+
+
+def test_min_distance_accepts_the_approved_preview_spacing():
+    # This exact six-colour set is what the user was shown and approved for
+    # Blackgold. MIN_DISTANCE must not reject spacing like this — if it
+    # does, it's calibrated for the old hue-spread approach, not this one.
+    preview = [
+        (0x6E, 0x6A, 0x58), (0x8A, 0x85, 0x70), (0xA9, 0xA4, 0x8C),
+        (0xEB, 0xDB, 0xB2), (0xC9, 0xB9, 0x8F), (0x4E, 0x4A, 0x3E),
+    ]
+    for i, a in enumerate(preview):
+        for b in preview[i + 1:]:
+            assert palette.distance(a, b) >= palette.MIN_DISTANCE, (a, b)
+
+
+def test_blackgold_synthesis_stays_within_the_gold_family():
+    # accent (hue ~49) and foreground (hue ~43) are already only ~6 degrees
+    # apart, so a tonal synthesis (hue essentially fixed) should keep the
+    # whole six-colour result inside a tight band — nowhere near a hue a
+    # person would call purple, green, blue, or red.
+    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    hues = [palette._hue_degrees(c) for c in result]
+    assert max(hues) - min(hues) <= 20, (hues, result)
+
+
+def test_blackgold_synthesis_contains_no_off_family_hue():
+    # Concretely: nothing in the result should be closer to a hue like
+    # purple (~280), green (~130), or blue (~210) than it is to gold/khaki
+    # (~46, the midpoint of accent's and foreground's own hues).
+    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    for c in result:
+        hue = palette._hue_degrees(c)
+        # Shortest angular distance from gold (46 degrees).
+        delta = min(abs(hue - 46), 360 - abs(hue - 46))
+        assert delta <= 25, (c, hue)
+
+
+def test_vivid_accent_synthesis_stays_in_the_blue_family():
+    # A second sparse shape: one strongly-saturated accent (vivid blue) and
+    # a near-white foreground. The near-white foreground is kept verbatim
+    # (it's the theme's own colour, low-chroma so hue is close to
+    # meaningless), but every colour with real chroma must read as blue —
+    # the synthesis must not drift into another hue family.
+    colors = {"accent": "#3298fa", "foreground": "#f5f5f0"}
+    accent_color = (0x32, 0x98, 0xFA)
+    result = palette.synthesize(colors, 6, base=accent_color)
+    accent_hue = palette._hue_degrees(accent_color)
+    for c in result:
+        if palette._saturation(c) < palette.MIN_SATURATION:
+            # Below the floor every synthesised colour is guaranteed to
+            # clear — this can only be a verbatim low-chroma anchor (the
+            # near-white foreground), where hue is noise, not signal.
+            continue
+        hue = palette._hue_degrees(c)
+        delta = min(abs(hue - accent_hue), 360 - abs(hue - accent_hue))
+        assert delta <= 25, (c, hue, accent_hue)

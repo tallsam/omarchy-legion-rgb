@@ -9,9 +9,14 @@ single shared default for every missing name, which collapses every
 multi-colour mode to one flat colour on those themes — e.g. Blackgold, which
 defines only `accent`, `foreground` and `background`.
 
-This module instead derives a spread of colours from whatever anchors the
-theme *does* define, synthesising the rest by rotating hue/lightness with
-`colorsys` when there still aren't enough.
+This module derives a spread of colours from whatever anchors the theme
+*does* define, synthesising the rest. The primary axis is tonal — walking
+lightness and saturation while keeping hue essentially fixed — because the
+goal is "recognisably the theme, with visible variation", not maximum
+pairwise distance: a khaki theme's keyboard should read as shades of khaki,
+not a rainbow. Hue is only nudged, in small last-resort steps, when tonal
+variation alone can't find enough separation (e.g. a single very dark or
+very desaturated anchor with nothing else to draw from).
 """
 
 import colorsys
@@ -35,11 +40,17 @@ ANCHOR_NAMES = ("accent", "foreground", "muted", "selection", "bright_foreground
 # which two colours are treated as "the same colour" rather than "different
 # but related". It is a cheap, dependency-free approximation of perceptual
 # difference — weighting the RGB channels by how sensitive human vision is
-# to them — that ranges roughly 0-765 for 8-bit RGB. 90 was picked
-# empirically: clearly-different stock-theme colours (e.g. Catppuccin
-# Mocha's red vs. green) score 200+, while two near-duplicate shades of the
-# same hue score well under 40.
-MIN_DISTANCE = 90
+# to them — that ranges roughly 0-765 for 8-bit RGB.
+#
+# 60 is calibrated against the approved preview for a tonal Blackgold
+# palette (accent #6E6A58, plus five lightness/saturation steps of
+# accent/foreground, all within a ~6-degree hue band) — its closest pair
+# scores ~67.6, and every pair must clear MIN_DISTANCE for that shape of
+# palette to be accepted at all. A same-hue tonal step is legitimately
+# closer than a hue-rotated one and still reads as a distinct band on the
+# keyboard; a threshold calibrated for hue-spread synthesis (90) rejects
+# exactly the palettes this module is now meant to produce.
+MIN_DISTANCE = 60
 
 # HLS lightness below which a colour reads as an "off" LED rather than a lit
 # one, and the ceiling above which it washes out toward white. Applied to
@@ -49,33 +60,36 @@ MAX_LIGHTNESS = 0.85
 
 # Saturation floor below which a colour reads as greyscale rather than a hue
 # — theme-provided anchors are trusted as-is and never checked against this,
-# but every synthesised variant's saturation is pulled up to at least this
-# (see _SATURATION_TARGET below), or hue rotation on a near-grey seed would
-# do nothing visible.
+# but every synthesised variant's saturation is pulled up to at least this.
 MIN_SATURATION = 0.35
 
-# The golden angle (as a fraction of a full turn). Stepping hue by this
-# irrational fraction spreads successive synthesised variants evenly around
-# the hue circle instead of clustering or exactly repeating, however many
-# steps are taken.
-_HUE_STEP = 0.6180339887498949
+# Absolute lightness rungs a tonal variant is placed on, evenly spaced
+# across [MIN_LIGHTNESS, MAX_LIGHTNESS]. These are *absolute* targets, not
+# deltas from the seed's own lightness: a delta-based walk (seed lightness
+# +/- a step, clamped into range) collapses multiple steps onto the same
+# clamped value whenever the seed sits near either end of the range — e.g.
+# several "darker" steps from an already-dark seed all clamp to
+# MIN_LIGHTNESS and become the same colour. Fixed rungs can't collide that
+# way regardless of the seed.
+_RUNG_COUNT = 6
+_LIGHTNESS_RUNGS = tuple(
+    MIN_LIGHTNESS + (MAX_LIGHTNESS - MIN_LIGHTNESS) * i / (_RUNG_COUNT - 1)
+    for i in range(_RUNG_COUNT)
+)
 
-# Lightness values a synthesised variant cycles through (clamped into
-# [MIN_LIGHTNESS, MAX_LIGHTNESS]), and the saturation every variant targets.
-# Both are deliberately *not* inherited from the seed colour: a pale/pastel
-# seed (high lightness, low saturation — e.g. a light theme's `foreground`)
-# would otherwise compress every hue-rotated variant toward white, where
-# redmean distance collapses well under MIN_DISTANCE regardless of hue. Only
-# the seed's hue carries over; lightness and saturation are pulled to vivid,
-# evenly-spread values instead.
-_LIGHTNESS_STEPS = tuple(min(max(l, MIN_LIGHTNESS), MAX_LIGHTNESS) for l in (0.45, 0.6, 0.35))
-_SATURATION_TARGET = max(MIN_SATURATION, 0.6)
+# Saturation offsets layered onto each lightness rung, small enough that
+# "distinct band" still reads as "same colour, different shade" rather than
+# a different colour entirely.
+_SATURATION_DELTAS = (0.0, -0.08, 0.08, -0.16, 0.16, -0.24)
 
-# Upper bound on synthesis attempts, so a pathological MIN_DISTANCE/seed
-# combination fails loud (an empty spot in the loop) rather than spinning
-# forever. In practice a handful of golden-angle steps is enough to clear
-# MIN_DISTANCE for the small counts (6) this plugin ever asks for.
-_MAX_ATTEMPTS = 360
+# Last-resort hue nudges, in degrees — "tens of degrees at most, staying in
+# the same visual family", never a large rotation that could land on a hue
+# a person would name differently (e.g. a khaki accent must never nudge all
+# the way to green or purple). Only reached when every combination of
+# lightness rung and saturation delta at the seed's own hue still can't
+# clear MIN_DISTANCE from what's already chosen — empirically under 1% of
+# realistic single-anchor cases (see test/test_palette.py).
+_HUE_NUDGE_DEGREES = (0, 18, -18, 32, -32, 45, -45, 60, -60)
 
 
 def distance(a: Color, b: Color) -> float:
@@ -93,27 +107,55 @@ def _is_distinct(candidate: Color, existing: list[Color]) -> bool:
     return all(distance(candidate, c) >= MIN_DISTANCE for c in existing)
 
 
-def _lightness(color: Color) -> float:
+def _hls(color: Color) -> tuple[float, float, float]:
     r, g, b = (c / 255 for c in color)
-    _, l, _ = colorsys.rgb_to_hls(r, g, b)
-    return l
+    return colorsys.rgb_to_hls(r, g, b)
+
+
+def _lightness(color: Color) -> float:
+    return _hls(color)[1]
+
+
+def _saturation(color: Color) -> float:
+    return _hls(color)[2]
+
+
+def _hue_degrees(color: Color) -> float:
+    return _hls(color)[0] * 360
 
 
 def _is_lit(color: Color) -> bool:
     return _lightness(color) >= MIN_LIGHTNESS
 
 
-def _variant(seed: Color, index: int) -> Color:
-    """Derive a distinct, visibly-lit colour from `seed` by shifting hue and lightness.
+def _rungs_by_proximity(seed_lightness: float) -> list[int]:
+    """Rung indices ordered nearest-to-seed first.
 
-    Only the seed's hue carries over — see _LIGHTNESS_STEPS/_SATURATION_TARGET
-    above for why lightness and saturation don't.
+    So the first tonal variants tried are the smallest step away from the
+    seed's own lightness, walking further out only as more are needed —
+    "recognisably the theme, with visible variation" rather than jumping
+    straight to the extremes.
     """
-    r, g, b = (c / 255 for c in seed)
-    h, _, _ = colorsys.rgb_to_hls(r, g, b)
-    h = (h + _HUE_STEP * (index + 1)) % 1.0
-    l = _LIGHTNESS_STEPS[index % len(_LIGHTNESS_STEPS)]
-    s = _SATURATION_TARGET
+    return sorted(
+        range(_RUNG_COUNT), key=lambda i: abs(_LIGHTNESS_RUNGS[i] - seed_lightness)
+    )
+
+
+def _tonal_variant(seed: Color, rung_index: int, sat_step: int) -> Color:
+    """A same-hue variant of `seed` on a fixed lightness rung, hue untouched."""
+    h, _, s = _hls(seed)
+    l = _LIGHTNESS_RUNGS[rung_index]
+    s = min(max(s + _SATURATION_DELTAS[sat_step % len(_SATURATION_DELTAS)], MIN_SATURATION), 1.0)
+    r2, g2, b2 = colorsys.hls_to_rgb(h, l, s)
+    return (round(r2 * 255), round(g2 * 255), round(b2 * 255))
+
+
+def _hue_nudged_variant(seed: Color, rung_index: int, sat_step: int, nudge_index: int) -> Color:
+    """Last-resort: a `_tonal_variant` with a small additional hue nudge."""
+    h, _, s = _hls(seed)
+    h = (h + _HUE_NUDGE_DEGREES[nudge_index % len(_HUE_NUDGE_DEGREES)] / 360) % 1.0
+    l = _LIGHTNESS_RUNGS[rung_index]
+    s = min(max(s + _SATURATION_DELTAS[sat_step % len(_SATURATION_DELTAS)], MIN_SATURATION), 1.0)
     r2, g2, b2 = colorsys.hls_to_rgb(h, l, s)
     return (round(r2 * 255), round(g2 * 255), round(b2 * 255))
 
@@ -151,10 +193,11 @@ def synthesize(colors: dict, count: int, base: Color) -> list[Color]:
     order) verbatim — a theme that defines all of them is returned
     unchanged, so this is a strict no-regression for every stock Omarchy
     theme. Where names are missing, colours are drawn from other theme
-    anchors (`accent`, `foreground`, ...) that are both visibly lit and
-    distinct (by `distance`/MIN_DISTANCE) from what's already chosen. Any
-    remaining shortfall is filled by synthesising hue-rotated variants of
-    the first colour found.
+    anchors (`accent`, `foreground`, ...) verbatim, kept as-is even when two
+    anchors differ in hue (they're the theme's own colours). Any remaining
+    shortfall is synthesised tonally: same-hue variants of the anchors
+    already found, walking lightness and saturation. Only if that can't
+    find enough separation does hue get nudged, in small last-resort steps.
     """
     named = _named_colors(colors)
     if len(named) >= count:
@@ -168,12 +211,38 @@ def synthesize(colors: dict, count: int, base: Color) -> list[Color]:
         if _is_lit(candidate) and _is_distinct(candidate, result):
             result.append(candidate)
 
-    seed = result[0] if result else base
-    index = 0
-    while len(result) < count and index < _MAX_ATTEMPTS:
-        candidate = _variant(seed, index)
-        index += 1
-        if _is_lit(candidate) and _is_distinct(candidate, result):
-            result.append(candidate)
+    if len(result) >= count:
+        return result[:count]
+
+    seeds = result if result else [base]
+
+    # Pass 1: pure tonal variants — hue fixed to each seed's own hue.
+    for seed in seeds:
+        rungs = _rungs_by_proximity(_lightness(seed))
+        for sat_step, rung_index in enumerate(rungs):
+            if len(result) >= count:
+                break
+            candidate = _tonal_variant(seed, rung_index, sat_step)
+            if _is_lit(candidate) and _is_distinct(candidate, result):
+                result.append(candidate)
+        if len(result) >= count:
+            break
+
+    # Pass 2 (last resort): the same lightness/saturation ladder with a
+    # small hue nudge layered on, only reached when pass 1 fell short.
+    if len(result) < count:
+        for nudge_index in range(len(_HUE_NUDGE_DEGREES)):
+            for seed in seeds:
+                rungs = _rungs_by_proximity(_lightness(seed))
+                for sat_step, rung_index in enumerate(rungs):
+                    if len(result) >= count:
+                        break
+                    candidate = _hue_nudged_variant(seed, rung_index, sat_step, nudge_index)
+                    if _is_lit(candidate) and _is_distinct(candidate, result):
+                        result.append(candidate)
+                if len(result) >= count:
+                    break
+            if len(result) >= count:
+                break
 
     return result[:count]

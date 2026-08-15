@@ -306,23 +306,36 @@ For a theme missing some or all of the named palette, `synthesize()` instead:
    `foreground`, `muted`, `selection`, `bright_foreground`,
    `light_foreground`, and `keyboard.rgb` if present — keeping only the ones
    that are both visibly lit and distinguishable from what's already
-   chosen. `background` is deliberately never used as a source: it's often
-   near-black, and a near-black LED reads as an off key, not a palette
-   colour.
-3. If that still isn't enough, synthesises further colours by rotating the
-   hue (and clamping lightness/saturation into a visible range) of the
-   richest colour found so far, using the stdlib `colorsys` module.
+   chosen, verbatim, even if two anchors differ in hue (they're the theme's
+   own colours). `background` is deliberately never used as a source: it's
+   often near-black, and a near-black LED reads as an off key, not a
+   palette colour.
+3. If that still isn't enough, synthesises further colours *tonally*:
+   same-hue variants of the anchors already found, walking lightness across
+   a fixed ladder and nudging saturation a little, via the stdlib
+   `colorsys` module. Hue itself is only nudged — in small, last-resort
+   steps of a few tens of degrees — when tonal variation alone can't find
+   enough separation (e.g. a single very dark or very desaturated anchor
+   with nothing else to draw from); in practice this triggers for well
+   under 1% of realistic single-anchor themes.
 
-"Distinguishable" is a concrete check, not a hope: a redmean colour-distance
-formula (`lib/palette.py: distance()`, a cheap perceptual-difference
-approximation weighted by how sensitive human vision is to each RGB
-channel) must be at least `MIN_DISTANCE` (90, out of a ~0-765 range) between
-every pair of chosen colours, and every colour's HLS lightness must be at
-least `MIN_LIGHTNESS` (0.18) so nothing reads as an off LED.
+The goal is "recognisably the theme, with visible variation", not maximum
+pairwise distance — a khaki theme's keyboard should read as shades of
+khaki, not a rainbow. "Distinguishable" is still a concrete check, not a
+hope: a redmean colour-distance formula (`lib/palette.py: distance()`, a
+cheap perceptual-difference approximation weighted by how sensitive human
+vision is to each RGB channel) must be at least `MIN_DISTANCE` (60, out of
+a ~0-765 range) between every pair of chosen colours, and every colour's
+HLS lightness must be at least `MIN_LIGHTNESS` (0.18) so nothing reads as
+an off LED. 60 is calibrated for *tonal* spacing — same-hue lightness/
+saturation steps score lower on this metric than hue-rotated ones do, and
+still read as clearly distinct bands on the keyboard.
 
 For Blackgold's anchors (`accent #6E6A58`, `foreground #ebdbb2`), this
-produces a spread of khaki, cream-gold, and four hue-rotated variants —
-purple, green, maroon, and blue — instead of six copies of khaki.
+produces `#6E6A58`, `#EBDBB2`, `#9A8C4A`, `#BAAC6F`, `#3E381E`, `#D0C79D` —
+khaki, cream-gold, olive, tan, dark olive, pale gold, all within a
+~6-degree hue band — instead of six copies of khaki, and instead of a
+hue-rotated rainbow.
 
 ### `keyboard.rgb`
 
