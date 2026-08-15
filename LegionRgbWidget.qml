@@ -4,10 +4,15 @@ import qs.Commons
 import qs.Ui
 
 // Bar indicator for the Legion RGB plugin. Read-only: it shells out to
-// `omarchy-legion-rgb status` to show the live mode and tint the glyph, and
+// `omarchy-legion-rgb status` to show the live mode in the tooltip, and
 // clicking it opens the LegionRgb.qml picker over shell IPC. It never writes
 // to the device or to the plugin's config — that stays exclusively the CLI's
 // job so it keeps working when Quickshell isn't running (boot hooks).
+//
+// The glyph itself is not tinted to the lighting colour — it uses
+// BarIconButton's own default foreground (bar.barForeground), the same
+// token the clock, network, and battery bar icons use, so it reads as one
+// of the bar's own icons rather than a colour swatch.
 //
 // Bar widgets are instantiated as bare components — the host injects `bar`,
 // `moduleName`, and `settings` (see plugins/bar/Bar.qml's ModuleSlot.
@@ -37,7 +42,6 @@ BarWidget {
   }
 
   property string mode: "accent"
-  property color tint: root.bar ? root.bar.barForeground : Color.foreground
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -55,12 +59,9 @@ BarWidget {
         try {
           var parsed = JSON.parse(text)
           if (parsed.mode) root.mode = parsed.mode
-          var color = parsed.override || parsed.accent
-          if (color) root.tint = color
         } catch (e) {
           // Malformed/empty output — most likely a non-zero exit already
-          // reported below. Leaving mode/tint untouched here is deliberate;
-          // it's the stale-tint fallback that no longer happens silently.
+          // reported below. Leaving mode untouched here is deliberate.
         }
       }
     }
@@ -83,7 +84,6 @@ BarWidget {
     anchors.fill: parent
     bar: root.bar
     text: "\uf11c"
-    foreground: root.tint
     useActiveColor: false
     slotSize: Style.bar.statusSlot
     fontSize: Style.font.caption
