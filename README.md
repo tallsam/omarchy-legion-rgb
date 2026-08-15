@@ -86,14 +86,36 @@ ln -s "$(pwd)" ~/.config/omarchy/plugins/sam.legion-rgb
 # 4. Add the picker to the Omarchy menu (Style > Legion RGB)
 ./bin/omarchy-legion-rgb-menu-install
 
-# 5. Enable the plugin
-omarchy-shell shell toggle sam.legion-rgb
+# 5. Tell the running shell about the plugin dropped in by hand, then enable it
+omarchy-shell shell rescanPlugins
+omarchy plugin enable sam.legion-rgb
 ```
 
-Each step is idempotent — rerunning any of them is safe and leaves exactly
-one copy of whatever it installs. Each also has a `--remove`/`--uninstall`
+Step 5 is the platform's documented procedure for a hand-installed plugin
+(`/usr/share/omarchy/shell/README.md`, "Installing by hand"): a plugin
+placed directly under `~/.config/omarchy/plugins/<id>/` isn't in the shell's
+in-memory registry until `rescanPlugins` walks the directory again, and
+`omarchy plugin enable <id>` is what actually records the id in
+`shell.json` (over IPC as `enablePlugin`, which calls
+`PluginRegistry.setEnabled(id, true, placement)` directly — it errors only
+if the id is unknown or a `--before`/`--after` placement target doesn't
+exist, and otherwise enables unconditionally). `shell toggle <id>` looks
+like it would work but doesn't: it calls `summon()`, which checks whether
+the id is *already* enabled first and, for a plugin `shell.json` doesn't
+know about yet, only logs a warning to the shell's own process log and
+returns without enabling anything — no error surfaces to the terminal, so
+this is easy to get wrong silently. Confirmed by reading
+`services/PluginRegistry.qml` (`isEnabled`/`setEnabled`) and `shell.qml`'s
+`summon`/`toggle`/`enablePlugin` IPC handlers directly, not just the docs.
+
+Steps 2–4 are idempotent — rerunning any of them is safe and leaves exactly
+one copy of whatever it installs — and each has a `--remove`/`--uninstall`
 counterpart for `install-hooks` and `menu-install`; the udev rule is removed
-with `sudo rm /etc/udev/rules.d/99-legion-spectrum.rules`.
+with `sudo rm /etc/udev/rules.d/99-legion-spectrum.rules`. Step 1 (`ln -s`)
+is not idempotent — it fails with "File exists" on a second run; if you need
+to redo it, `rm` the existing symlink first. Step 5 is effectively idempotent
+in outcome (enabling an already-enabled plugin is a no-op), though
+`rescanPlugins` re-walks and hot-reloads every run rather than skipping work.
 
 ### The bar widget will be placed automatically
 
@@ -101,14 +123,26 @@ with `sudo rm /etc/udev/rules.d/99-legion-spectrum.rules`.
 plugin that declares a `bar-widget` kind causes Omarchy to add it to the
 user's bar automatically — this is standard Omarchy behaviour for that
 plugin kind, and **there is no supported flag to opt out of it**. Enabling
-this plugin will therefore put a small tinted keyboard-icon indicator in
-your bar showing the current mode; clicking it opens the picker.
+this plugin (step 5 above) will therefore put a small tinted keyboard-icon
+indicator in your bar showing the current mode; clicking it opens the
+picker.
 
-If you don't want it there, remove it the same way you'd remove any other
-bar module: open the bar's own configuration (or `omarchy-shell shell`
-config) and remove the `sam.legion-rgb` module from the bar's widget list.
-Removing the widget does not disable the plugin — the theme-following
-behaviour, hooks, and CLI keep working; only the bar indicator goes away.
+If you don't want it there: Omarchy's plugin enable state has no per-kind
+granularity — `sam.legion-rgb` is either fully enabled (overlay picker and
+bar widget together) or fully disabled, because enabling a bar-widget-kind
+plugin records exactly one entry for it in `shell.json` (the bar layout
+entry; confirmed in `PluginRegistry.qml: setEnabled()`), and that's also the
+only record `isEnabled()` checks. There is no supported way to keep the
+picker reachable from the menu while dropping just the bar indicator. The
+only way to remove it is `omarchy plugin disable sam.legion-rgb`
+(`omarchy plugin list` shows the id), which disables the whole plugin —
+picker included; the menu row notices this itself and removes its own entry
+next time it's opened (see `bin/omarchy-legion-rgb-menu-entry`). The
+theme-following behaviour, hooks, and CLI are unaffected either way, because
+`hooks/theme-set`, `hooks/post-boot`, and every `bin/omarchy-legion-rgb*`
+invocation call the device library directly and never consult Quickshell's
+enabled-plugin state — disabling the Quickshell-side plugin only removes the
+picker and the bar widget, not the lighting itself.
 
 ## CLI reference
 
@@ -185,8 +219,12 @@ key falls back to a sane default rather than erroring — see `theme.rgb()`.
 
 ## Configuration
 
-`~/.config/omarchy/legion-rgb.json`, written by both the CLI and the QML
-picker so the two stay consistent:
+`~/.config/omarchy/legion-rgb.json`. `bin/omarchy-legion-rgb` (via
+`lib/config.py: update()`/`save()`) is the only writer. The QML picker never
+touches the file directly — every state change it makes shells out to the
+CLI (e.g. `omarchy-legion-rgb mode <x> && omarchy-legion-rgb apply`), the
+same single-writer discipline used for the hardware itself, so the config
+can't drift out of sync with whatever the CLI would produce:
 
 ```json
 {
