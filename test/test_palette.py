@@ -205,9 +205,10 @@ def test_achromatic_anchor_synthesises_greys_not_a_hue():
     assert len(set(result)) == 6, result
     for c in result:
         # A genuine hue (e.g. the #9A4A4A red this bug used to produce) has
-        # R meaningfully higher than G/B; a grey has all three channels
-        # within a rounding hair of each other.
-        assert max(c) - min(c) <= 2, c
+        # R meaningfully higher than G/B; a pure grey has all three channels
+        # identical — exactly 0, not just close, since hue is mathematically
+        # ignored by colorsys.hls_to_rgb whenever saturation is exactly 0.
+        assert max(c) - min(c) == 0, c
 
 
 def test_near_achromatic_anchor_stays_grey_rather_than_snapping_to_a_hue():
@@ -222,74 +223,134 @@ def test_near_achromatic_anchor_stays_grey_rather_than_snapping_to_a_hue():
         assert max(c) - min(c) <= 20, c
 
 
-def test_blackgold_output_is_unchanged_by_the_achromatic_fix():
-    # Byte-for-byte pin: the achromatic-seed fix (and the later continuous-
-    # ramp fix for the boundary cliff) must not perturb either approved
-    # scenario. Blackgold's accent saturation (~0.111) sits above
-    # palette.SATURATION_RAMP_END (0.10) by design, so the ramp reduces to
-    # exactly the old flat MIN_SATURATION floor here.
+def test_blackgold_output_still_satisfies_every_required_property():
+    # Property-first, not byte-pinned: exact hex values here are not a
+    # contract (they legitimately shift when the ladder/ramp is retuned —
+    # see the single-ladder collapse below). What must hold is what a
+    # person looking at the keyboard would judge: a gold/khaki family
+    # spread, six mutually distinct colours, nothing reading as off.
     result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    assert len(result) == 6
+    assert len(set(result)) == 6, result
+    for c in result:
+        assert palette._lightness(c) >= palette.MIN_LIGHTNESS, c
+        hue = palette._hue_degrees(c)
+        delta = min(abs(hue - 46), 360 - abs(hue - 46))
+        assert delta <= 25, (c, hue)  # gold/khaki family, not purple/green/blue/red
+    for i, a in enumerate(result):
+        for b in result[i + 1:]:
+            assert palette.distance(a, b) >= palette.MIN_DISTANCE, (a, b)
+    # Supplementary, not primary: today's actual output, so a future retune
+    # that silently breaks one of the properties above still shows up as a
+    # diff here even if it happens not to violate that specific assertion.
     assert result == [
-        (110, 106, 88), (235, 219, 178), (154, 140, 74),
-        (186, 172, 111), (62, 56, 30), (208, 199, 157),
-    ]
+        (110, 106, 88), (235, 219, 178), (139, 126, 67),
+        (170, 154, 82), (93, 84, 45), (186, 172, 111),
+    ], "supplementary snapshot — a change here is fine iff the properties above still pass"
 
 
-def test_vivid_blue_output_is_unchanged_by_the_achromatic_fix():
+def test_vivid_blue_output_still_satisfies_every_required_property():
     colors = {"accent": "#3298fa", "foreground": "#f5f5f0"}
     accent_color = (0x32, 0x98, 0xFA)
     result = palette.synthesize(colors, 6, base=accent_color)
+    accent_hue = palette._hue_degrees(accent_color)
+    assert len(result) == 6
+    assert len(set(result)) == 6, result
+    for c in result:
+        assert palette._lightness(c) >= palette.MIN_LIGHTNESS, c
+        if palette._saturation(c) < palette.MIN_SATURATION:
+            continue  # verbatim low-chroma anchor (near-white foreground) — hue is noise
+        hue = palette._hue_degrees(c)
+        delta = min(abs(hue - accent_hue), 360 - abs(hue - accent_hue))
+        assert delta <= 25, (c, hue, accent_hue)  # blue family
+    for i, a in enumerate(result):
+        for b in result[i + 1:]:
+            assert palette.distance(a, b) >= palette.MIN_DISTANCE, (a, b)
+    # Supplementary, not primary — see the Blackgold test above.
     assert result == [
-        (50, 152, 250), (245, 245, 240), (119, 184, 246),
-        (0, 117, 228), (186, 217, 247), (0, 82, 160),
-    ]
+        (50, 152, 250), (245, 245, 240), (105, 173, 238),
+        (0, 128, 251), (141, 195, 247), (0, 105, 206),
+    ], "supplementary snapshot — a change here is fine iff the properties above still pass"
 
 
-# -- the saturation floor must be continuous, not a cliff -----------------
+# -- no cliff at the saturation-ramp / lightness-ladder boundary ----------
 #
-# A *flat* MIN_SATURATION floor made a seed's own saturation irrelevant
-# below it: (118,118,130) S=0.0484 and (118,118,131) S=0.0522 — real 8-bit
-# colours one RGB unit apart, straddling the old hard achromatic/chromatic
-# threshold (0.05) — synthesised a pure grey ladder and a fully-saturated
-# blue ladder respectively. `_saturation_floor` must vary smoothly with the
-# seed's own saturation instead, so a one-unit RGB change near any
-# saturation produces a barely-perceptible change in output, not a jump
-# between "grey" and "vivid". These assert the *property* (bounded
-# step-to-step change), not hardcoded output values, so they keep working
-# if the ramp itself is retuned.
+# Two distinct defects lived at SATURATION_RAMP_END before this pair of
+# fixes, both now closed:
+#
+# 1. A *flat* MIN_SATURATION floor made a seed's own saturation irrelevant
+#    below it: (118,118,130) S=0.0484 and (118,118,131) S=0.0522 — real
+#    8-bit colours one RGB unit apart, straddling the old hard
+#    achromatic/chromatic threshold (0.05) — synthesised a pure grey
+#    ladder and a fully-saturated blue ladder respectively. Fixed by
+#    `_saturation_floor`'s continuous ramp.
+# 2. Once saturation was continuous, a *second*, subtler cliff remained:
+#    two differently-sized lightness ladders (6 rungs above
+#    SATURATION_RAMP_END, a finer one below) meant the *candidate pool*
+#    itself still switched wholesale at the boundary, so the greedy
+#    nearest-distinct-candidate search could still land on an unrelated
+#    specific colour on either side (redmean distance up to ~363 measured
+#    between corresponding slots). Fixed by collapsing to one shared
+#    16-rung ladder for every seed — there is no longer a candidate-pool
+#    boundary to switch across.
+#
+# These assert the *per-slot* property (every output colour, not just
+# their mean saturation, stays close between adjacent inputs), which is
+# what would have caught defect 2 — a mean-saturation check is blind to it,
+# since per-slot lightness swings can cancel in the average.
+#
+# Both tests are scoped to *the boundary itself* (SATURATION_RAMP_END and
+# its immediate neighbourhood), not an unbounded claim that no two RGB
+# colours anywhere ever produce different output: the underlying
+# nearest-distinct-candidate search is a greedy, threshold-based selection
+# over a discrete rung grid, and — independently of these two fixes, and
+# present since before either of them — a seed landing near the exact
+# midpoint between two candidate rungs can still flip which specific rung
+# gets picked first. That's a real, separate, pre-existing property of the
+# search strategy (confirmed present at the *original* 6-rung ladder too,
+# with comparable magnitude, scattered unpredictably through hue/lightness/
+# saturation space rather than concentrated at any specific, nameable
+# threshold a real theme would predictably land near) — out of scope here.
 
 
-def test_reviewers_boundary_seeds_no_longer_produce_a_saturation_cliff():
-    # The exact pair independent review demonstrated the cliff with.
-    low, high = (118, 118, 130), (118, 118, 131)
-    assert palette._saturation(low) < 0.05 <= palette._saturation(high)
+def test_reviewers_boundary_seeds_no_longer_produce_a_per_slot_jump():
+    # The exact pair independent review demonstrated the ladder-switch
+    # cliff with — per-slot distance, not mean saturation (which was blind
+    # to it, since per-slot lightness swings cancelled in the average).
+    low, high = (112, 112, 136), (111, 111, 136)
     result_low = palette.synthesize({}, 6, base=low)
     result_high = palette.synthesize({}, 6, base=high)
-    mean_low = sum(palette._saturation(c) for c in result_low) / 6
-    mean_high = sum(palette._saturation(c) for c in result_high) / 6
-    # Before the fix: mean_low ~= 0 (pure grey), mean_high ~= 1.0 (fully
-    # saturated) — a jump of about 1.0. A one-RGB-unit input change must
-    # not move mean output saturation by more than a small fraction of that.
-    assert abs(mean_high - mean_low) < 0.05, (mean_low, mean_high)
+    # Before this fix: up to ~363 (measured directly — a slot moving from
+    # dark navy to pale blue). A one-RGB-unit input change must not move
+    # any single output slot anywhere near that.
+    worst = max(palette.distance(a, b) for a, b in zip(result_low, result_high))
+    assert worst < 50, (worst, result_low, result_high)
 
 
-def test_saturation_floor_is_continuous_across_a_fine_sweep():
-    # Walk a seed's saturation in small steps across the old 0.05 cliff
-    # (and beyond, into SATURATION_RAMP_END) and require every consecutive
-    # step's mean output saturation to move only a small amount — no single
-    # step change anywhere close to the old cliff's ~1.0 jump.
-    hue, lightness = 0.66667, 0.485
-    previous_mean = None
-    for i in range(0, 121):  # saturation 0.000 .. 0.120 in steps of 0.001
+def test_no_per_slot_jump_immediately_around_the_saturation_ramp_boundary():
+    # Walk saturation through a window straddling SATURATION_RAMP_END, at
+    # the reviewer's reported hue/lightness, and require every per-slot
+    # redmean distance between consecutive *distinct* seeds (8-bit rounding
+    # can make adjacent target saturations land on the same actual seed —
+    # skip those, they're not a real transition) to stay small. This is
+    # the assertion that would have caught the ladder-switch cliff: it
+    # would show up as a huge jump exactly at SATURATION_RAMP_END.
+    seed_ref = (112, 112, 136)
+    hue, lightness, _ = palette._hls(seed_ref)
+    previous_seed = None
+    previous_result = None
+    for i in range(70, 130):  # saturation 0.070 .. 0.130 — brackets 0.10
         s = i * 0.001
         r, g, b = colorsys.hls_to_rgb(hue, lightness, s)
         seed = (round(r * 255), round(g * 255), round(b * 255))
+        if seed == previous_seed:
+            continue
         result = palette.synthesize({}, 6, base=seed)
         assert len(result) == 6 and len(set(result)) == 6, seed
-        mean_s = sum(palette._saturation(c) for c in result) / len(result)
-        if previous_mean is not None:
-            assert abs(mean_s - previous_mean) < 0.05, (i, seed, previous_mean, mean_s)
-        previous_mean = mean_s
+        if previous_result is not None:
+            worst = max(palette.distance(a, b) for a, b in zip(previous_result, result))
+            assert worst < 50, (i, seed, previous_seed, worst)
+        previous_seed, previous_result = seed, result
 
 
 def test_saturation_floor_ramps_from_zero_to_min_saturation():

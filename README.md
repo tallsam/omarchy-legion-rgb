@@ -324,22 +324,32 @@ that would let a seed's own saturation stop mattering below the floor,
 which is exactly what used to make two real, visually-identical 8-bit
 colours one RGB unit apart (`(118,118,130)` S=0.0484 vs. `(118,118,131)`
 S=0.0522) synthesise a pure grey ladder and a fully-saturated blue ladder
-respectively. Instead, `_saturation_floor()` ramps linearly from the seed's
-own saturation (0 at S=0 — a grey anchor's variants stay grey, since hue is
-mathematically undefined at zero saturation and `colorsys` returning `0.0`
-for it does not mean the colour is red) up to `MIN_SATURATION` once the
-seed reaches `SATURATION_RAMP_END` (0.10) — so a barely-chromatic anchor
-gets barely-chromatic variants, and only a meaningfully chromatic one gets
-the full floor. Below `SATURATION_RAMP_END`, chroma-based separation is
-inherently weak, so those variants draw from a dedicated, finer lightness
-ladder (16 rungs vs. the ordinary path's 6) — a numerical safeguard against
-losing rungs to the distinctness check, not a colour one; every seed, in or
-out of that zone, goes through the exact same continuous saturation
-formula. A single very-low-saturation anchor with nothing else to draw
-from has only lightness to separate colours on, so `synthesize()` can
-legitimately return fewer than `count` colours rather than manufacturing
-saturated ones with no connection to the theme — not a live concern today,
-since every call site asks for exactly 6.
+respectively. Instead, `_saturation_floor()` ramps linearly from 0 (at
+S=0 — a grey anchor's variants stay grey, since hue is mathematically
+undefined at zero saturation and `colorsys` returning `0.0` for it does
+not mean the colour is red) up to `MIN_SATURATION` once the seed reaches
+`SATURATION_RAMP_END` (0.10) — so a barely-chromatic anchor gets
+barely-chromatic variants, and only a meaningfully chromatic one gets the
+full floor.
+
+Every seed — chromatic or not — draws lightness from the same single
+16-rung ladder (`_LIGHTNESS_RUNGS`). An earlier version used two
+differently-sized ladders, switching at `SATURATION_RAMP_END`: saturation
+itself was continuous across that boundary, but the *candidate pool*
+wasn't, so two seeds one RGB unit apart straddling it could still end up
+choosing from entirely different rung sets — the same "manufactures an
+unrelated colour from a near-identical seed" defect, just relocated from
+the saturation floor to the ladder-selection boundary (measured: redmean
+distance up to ~363 between corresponding output slots). A single shared
+ladder has no boundary to switch across. 16 rungs is the smallest count
+that reliably supplies six well-separated colours for a low-saturation
+single-anchor theme, where lightness alone has to carry almost all of the
+separation. A single very-low-saturation anchor with nothing else to draw
+from can still legitimately run out of that one axis and cap below a very
+large requested `count` (`synthesize()` returns fewer than requested
+rather than manufacturing saturated colours with no connection to the
+theme) — not a live concern today, since every call site asks for exactly
+6, comfortably within what 16 rungs supplies.
 
 The goal is "recognisably the theme, with visible variation", not maximum
 pairwise distance — a khaki theme's keyboard should read as shades of
@@ -354,10 +364,13 @@ saturation steps score lower on this metric than hue-rotated ones do, and
 still read as clearly distinct bands on the keyboard.
 
 For Blackgold's anchors (`accent #6E6A58`, `foreground #ebdbb2`), this
-produces `#6E6A58`, `#EBDBB2`, `#9A8C4A`, `#BAAC6F`, `#3E381E`, `#D0C79D` —
-khaki, cream-gold, olive, tan, dark olive, pale gold, all within a
-~6-degree hue band — instead of six copies of khaki, and instead of a
-hue-rotated rainbow.
+produces `#6E6A58`, `#EBDBB2`, `#8B7E43`, `#AA9A52`, `#5D542D`, `#BAAC6F` —
+khaki, cream-gold, and four more olive/tan shades, all within a ~6-degree
+hue band — instead of six copies of khaki, and instead of a hue-rotated
+rainbow. (These exact bytes aren't a contract — `test/test_palette.py`
+pins the *properties* this must satisfy — gold/khaki family, six mutually
+distinct colours, nothing off — as the primary check, with today's actual
+output kept only as a supplementary snapshot.)
 
 ### `keyboard.rgb`
 
