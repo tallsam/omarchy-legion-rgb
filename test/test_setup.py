@@ -131,6 +131,48 @@ def test_setup_is_idempotent_across_repeated_runs(tmp_path):
     assert setup.marker_path(home=tmp_path).exists()
 
 
+def test_setup_does_not_renotify_while_the_device_stays_unwritable(tmp_path):
+    # Someone troubleshooting by hand runs `setup` repeatedly; a fresh
+    # critical toast every time would be unkind, not helpful.
+    runner = FakeRunner()
+    notify_calls = []
+
+    def fake_notifier(cli_path, runner=None):
+        notify_calls.append(cli_path)
+        return 0
+
+    kwargs = dict(
+        runner=runner,
+        home=tmp_path,
+        find_device_path=lambda: "/dev/hidraw3",
+        access=lambda path, mode: False,
+        notifier=fake_notifier,
+    )
+    setup.run(**kwargs)
+    setup.run(**kwargs)
+    setup.run(**kwargs)
+    assert len(notify_calls) == 1
+
+
+def test_setup_renotifies_if_the_device_becomes_unwritable_again_later(tmp_path):
+    runner = FakeRunner()
+    notify_calls = []
+
+    def fake_notifier(cli_path, runner=None):
+        notify_calls.append(cli_path)
+        return 0
+
+    # Unwritable, then fixed, then broken again — each unwritable spell
+    # should get its own notification.
+    setup.run(runner=runner, home=tmp_path, find_device_path=lambda: "/dev/hidraw3",
+              access=lambda path, mode: False, notifier=fake_notifier)
+    setup.run(runner=runner, home=tmp_path, find_device_path=lambda: "/dev/hidraw3",
+              access=lambda path, mode: True, notifier=fake_notifier)
+    setup.run(runner=runner, home=tmp_path, find_device_path=lambda: "/dev/hidraw3",
+              access=lambda path, mode: False, notifier=fake_notifier)
+    assert len(notify_calls) == 2
+
+
 def test_device_status_reports_absent_device():
     status = setup.device_status(find_device_path=lambda: None)
     assert status == {"present": False, "writable": False, "path": None}

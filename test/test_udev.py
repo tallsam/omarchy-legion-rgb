@@ -89,6 +89,21 @@ def test_install_defaults_to_sudo(tmp_path):
     assert all(cmd[0] == "sudo" for cmd in runner.calls)
 
 
+def test_install_returns_a_distinct_code_instead_of_raising_when_elevate_is_missing(tmp_path):
+    # This runs unattended and detached (the notification's click action, or
+    # a hook) — nobody is watching a traceback. A clean non-zero return lets
+    # the caller distinguish "not installed" from "the script itself failed"
+    # instead of crashing the process.
+    def missing_binary_runner(cmd, **kwargs):
+        raise FileNotFoundError(f"[Errno 2] No such file or directory: '{cmd[0]}'")
+
+    source = tmp_path / "src.rules"
+    source.write_text(udev.rule_text())
+    result = udev.install(runner=missing_binary_runner, source=source, target_dir=tmp_path / "rules.d", elevate="pkexec")
+    assert result != 0
+    assert result != -1
+
+
 def test_install_uses_pkexec_when_selected():
     # GUI-triggered path (from a notification action): no terminal for sudo
     # to prompt in, so pkexec's own graphical prompt is used instead. Still

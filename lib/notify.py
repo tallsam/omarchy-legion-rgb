@@ -14,6 +14,7 @@ Modeled directly on the existing first-run-invite pattern for this mechanism,
 `/usr/share/omarchy/install/user/first-run/setup-fingerprint.hook`.
 """
 
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -26,8 +27,15 @@ def udev_action_command(cli_path: Path) -> str:
     No leading `pkexec` here — `install-udev --pkexec` tells lib/udev.py to
     run each of its own privileged steps through pkexec itself. Wrapping the
     whole CLI invocation in another pkexec would prompt twice.
+
+    cli_path is quoted (shlex.quote, matching every other command-building
+    site in this codebase — LegionRgb.qml's tool(), Util.shellQuote())
+    because this string is later run via `bash -lc` by the notification
+    daemon, long after the process that built it has exited: an unquoted
+    space in the path would silently misparse with nowhere left to report
+    the failure.
     """
-    return f"{cli_path} install-udev --pkexec"
+    return f"{shlex.quote(str(cli_path))} install-udev --pkexec"
 
 
 def notify_device_not_writable(cli_path: Path, runner=subprocess.run) -> int:

@@ -25,6 +25,17 @@ def test_udev_action_command_reruns_install_udev_with_pkexec():
     assert command == "/opt/legion-rgb/bin/omarchy-legion-rgb install-udev --pkexec"
 
 
+def test_udev_action_command_quotes_a_path_containing_a_space():
+    # The platform runs this string via `bash -lc`, and it's the only
+    # command-building site in the codebase that didn't already quote its
+    # path (compare LegionRgb.qml's tool() and Util.shellQuote()). An
+    # unquoted space here silently splits the argv wrong — and since the
+    # sender (setup) has already exited by the time this is clicked, there
+    # is nowhere for that failure to surface.
+    command = notify.udev_action_command(Path("/home/sam/My Plugins/omarchy-legion-rgb/bin/omarchy-legion-rgb"))
+    assert command == "'/home/sam/My Plugins/omarchy-legion-rgb/bin/omarchy-legion-rgb' install-udev --pkexec"
+
+
 def test_notify_device_not_writable_sends_a_critical_notification_with_an_exec_action():
     runner = FakeRunner()
     notify.notify_device_not_writable(Path("/opt/legion-rgb/bin/omarchy-legion-rgb"), runner=runner)

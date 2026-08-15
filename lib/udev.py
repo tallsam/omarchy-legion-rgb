@@ -49,5 +49,12 @@ def install(
         "udevadm control --reload-rules",
         "udevadm trigger -s hidraw",
     ])
-    result = runner([elevate, "sh", "-c", script])
+    try:
+        result = runner([elevate, "sh", "-c", script])
+    except FileNotFoundError:
+        # Runs unattended and detached (a hook, or the notification's click
+        # action) — nobody is watching for a traceback here. 127 matches the
+        # shell's own "command not found" convention rather than crashing
+        # the caller.
+        return 127
     return result.returncode

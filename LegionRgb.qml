@@ -317,6 +317,17 @@ Item {
   // process is spawned unless the marker is actually missing. Versioned
   // (setup-v1) so a future change to what setup does can force a re-run by
   // bumping the name.
+  //
+  // setupMarkerExists also keeps this from racing with the pre-existing
+  // menu-row self-heal below: bin/omarchy-legion-rgb-menu-install is
+  // idempotent only under *sequential* invocation (a plain grep-then-sed,
+  // no locking) — running it twice concurrently can both see the row
+  // absent and both insert it, duplicating the entry. `setup` already runs
+  // menu-install once as part of a first-ever load (marker absent); the
+  // self-heal below only runs on loads *after* the first (marker present).
+  // Those two conditions are mutually exclusive by construction, so the
+  // script is never invoked from two unsynchronized places in the same
+  // load.
   property string setupMarkerPath: (Quickshell.env("HOME") || "") + "/.local/state/omarchy-legion-rgb/setup-v1"
   property bool setupMarkerChecked: false
   property bool setupMarkerExists: false
@@ -337,7 +348,10 @@ Item {
     onLoadFailed: { root.setupMarkerExists = false; root.setupMarkerChecked = true }
   }
 
-  onSetupMarkerCheckedChanged: root.maybeRunSetup()
+  onSetupMarkerCheckedChanged: {
+    root.maybeRunSetup()
+    root.maybeSelfHealMenuRow()
+  }
 
   // Detached from the shell's perspective the moment it starts — `running`
   // just launches it, onExited only reports back, so this never blocks the
@@ -357,13 +371,22 @@ Item {
   // enabled. pluginBin is only known once the shell has handed us the
   // manifest, so run this from its change handler rather than
   // Component.onCompleted.
+  //
+  // Gated on setupMarkerExists (see the comment above setupMarkerPath):
+  // this only ever fires on loads after the first, once the marker check
+  // has actually confirmed that's the case — never on the same load as
+  // `setup`'s own menu-install call.
   property bool menuRowInstalled: false
+  function maybeSelfHealMenuRow() {
+    if (!root.setupMarkerChecked || !root.setupMarkerExists) return
+    if (root.menuRowInstalled || !root.pluginBin) return
+    root.menuRowInstalled = true
+    Util.execDetached(root.tool("omarchy-legion-rgb-menu-install"))
+  }
+
   onPluginBinChanged: {
     root.maybeRunSetup()
-    if (!root.menuRowInstalled && root.pluginBin) {
-      root.menuRowInstalled = true
-      Util.execDetached(root.tool("omarchy-legion-rgb-menu-install"))
-    }
+    root.maybeSelfHealMenuRow()
   }
 
   // Disabling or deleting the plugin destroys this overlay, so take the menu

@@ -25,6 +25,13 @@ from . import notify, spectrum
 
 MARKER_REL_PATH = Path(".local/state/omarchy-legion-rgb/setup-v1")
 
+# Set while the device is known to be present-but-unwritable and a
+# notification has already been sent for that spell; cleared as soon as the
+# device is seen writable again. Keeps repeated `setup` runs (e.g. someone
+# troubleshooting by hand) from re-sending the same critical toast, while
+# still notifying again if it breaks a second time.
+NOTIFIED_REL_PATH = Path(".local/state/omarchy-legion-rgb/notified-not-writable")
+
 _BIN_DIR = Path(__file__).resolve().parent.parent / "bin"
 _INSTALL_HOOKS = "omarchy-legion-rgb-install-hooks"
 _INSTALL_MENU = "omarchy-legion-rgb-menu-install"
@@ -33,6 +40,10 @@ _CLI = "omarchy-legion-rgb"
 
 def marker_path(home: Path | None = None) -> Path:
     return (Path(home) if home else Path.home()) / MARKER_REL_PATH
+
+
+def _notified_path(home: Path | None = None) -> Path:
+    return (Path(home) if home else Path.home()) / NOTIFIED_REL_PATH
 
 
 def _run_script(name: str, runner, home: Path | None) -> int:
@@ -77,15 +88,25 @@ def run(
         "menu row: installed" if menu_rc == 0 else f"menu row: FAILED (exit {menu_rc})",
     ]
 
+    notified = _notified_path(home)
     device = device_status(find_device_path, access)
     if device["present"] and device["writable"]:
         lines.append(f"device: {device['path']} present and writable")
+        notified.unlink(missing_ok=True)  # a future regression should notify again
     elif device["present"]:
+        already_notified = notified.exists()
         lines.append(
             f"device: {device['path']} present but not writable — "
-            "run 'omarchy-legion-rgb install-udev', or grant it from the notification just sent"
+            + (
+                "run 'omarchy-legion-rgb install-udev', or grant it from the notification already sent"
+                if already_notified
+                else "run 'omarchy-legion-rgb install-udev', or grant it from the notification just sent"
+            )
         )
-        notifier(cli_path or (_BIN_DIR / _CLI), runner=runner)
+        if not already_notified:
+            notifier(cli_path or (_BIN_DIR / _CLI), runner=runner)
+            notified.parent.mkdir(parents=True, exist_ok=True)
+            notified.write_text("1\n")
     else:
         lines.append("device: no matching controller found (wrong machine, or not bound yet)")
 
