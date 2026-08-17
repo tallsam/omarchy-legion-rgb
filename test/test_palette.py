@@ -28,9 +28,22 @@ FULL_COLORS = {
 }
 
 
-def test_full_palette_theme_is_returned_unchanged():
+def test_full_palette_theme_is_returned_unchanged_by_synthesis_itself():
     # The no-regression case: a theme defining all six named colours must
     # produce exactly those, in PALETTE_NAMES order, untouched by synthesis.
+    #
+    # NOTE — scope, deliberately narrowed: this asserts `palette.synthesize`'s
+    # own contract, one stage of the pipeline, not what finally reaches
+    # the hardware. A later, separate stage (`render._led_gamut_adjust`,
+    # applied once at the actual point of emission) may still lift a
+    # verbatim colour's saturation — these exact bytes read as washed-out
+    # pink-white on an LED (see FULL_COLORS' `red`/`green`/`magenta`, all
+    # HSV-desaturated pastels). That is the one deliberate relaxation in
+    # this whole change, and it is intentionally *not* tested here — see
+    # test_render.py's
+    # `test_palette_mode_preserves_hue_of_a_full_named_theme_even_though_bytes_change`
+    # for the contract that now actually holds end-to-end: hue preserved,
+    # not bytes.
     result = palette.synthesize(FULL_COLORS, 6, base=(0xE6, 0x8E, 0x0D))
     assert result == [
         (0xF3, 0x8B, 0xA8), (0xF9, 0xE2, 0xAF), (0xA6, 0xE3, 0xA1),

@@ -605,16 +605,26 @@ def synthesize(colors: dict, count: int, base: Color) -> list[Color]:
 
     Prefers the theme's own named palette (`red`..`magenta`, PALETTE_NAMES
     order) verbatim — a theme that defines all of them is returned
-    unchanged, so this is a strict no-regression for every stock Omarchy
-    theme. Where names are missing, colours are drawn from other theme
-    anchors (`accent`, `foreground`, ...) verbatim, kept as-is even when two
-    anchors differ in hue (they're the theme's own colours). Any remaining
-    shortfall is synthesised tonally: same-hue variants of the anchors
-    already found, walking lightness and saturation continuously (see
-    `_saturation_floor`) — a barely-chromatic seed gets barely-chromatic
-    variants, not a hue conjured from a saturation it never had. Only if
-    that can't find enough separation does hue get nudged, in small
-    last-resort steps.
+    unchanged *by this function*, so this is a strict no-regression for
+    every stock Omarchy theme's colour *selection*. Where names are
+    missing, colours are drawn from other theme anchors (`accent`,
+    `foreground`, ...) verbatim, kept as-is even when two anchors differ in
+    hue (they're the theme's own colours). Any remaining shortfall is
+    synthesised tonally: same-hue variants of the anchors already found,
+    walking lightness and saturation continuously (see `_saturation_floor`)
+    — a barely-chromatic seed gets barely-chromatic variants, not a hue
+    conjured from a saturation it never had. Only if that can't find enough
+    separation does hue get nudged, in small last-resort steps.
+
+    "Unchanged" above describes this function only, deliberately, and does
+    not extend to what ultimately reaches the hardware: a later, separate
+    stage (`render._led_gamut_adjust`, applied once at the true point of
+    emission) may still lift a verbatim theme colour's saturation, because
+    a pale colour reads as washed-out on an LED regardless of whether it
+    came from the theme verbatim or from synthesis here. That stage
+    preserves hue, not bytes — see test_render.py's
+    `test_palette_mode_preserves_hue_of_a_full_named_theme_even_though_bytes_change`
+    for the contract that actually reaches the keyboard.
     """
     named = _named_colors(colors)
     if len(named) >= count:

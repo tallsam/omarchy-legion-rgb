@@ -267,7 +267,7 @@ runtime cost — nothing needs to keep running after `apply` returns.
 | Mode | Keyboard | Front strip |
 | --- | --- | --- |
 | `accent` | theme accent (or `keyboard.rgb`), solid | theme accent (or `keyboard.rgb`), solid |
-| `layered` | theme accent (or `keyboard.rgb`), solid | theme `muted` colour (dim), solid |
+| `layered` | theme accent (or `keyboard.rgb`), solid | theme `muted` colour (dim), solid — derived from the keyboard colour when the theme has no `muted` (see below) |
 | `palette` | six synthesised colours banded across key regions (function/number/upper/home/lower/modifier) | theme accent (or `keyboard.rgb`), solid |
 | `effect` | one of the controller's animated effects (see below), cycling a synthesised palette | same effect, same colours |
 
@@ -420,6 +420,101 @@ lifted-`background` shades splitting the majority roughly evenly, teal
 pins the *properties* this must satisfy — dominant-family majority, one
 highlight slot, six mutually distinct colours, nothing off — as the primary
 check, with today's actual output kept only as a supplementary reference.)
+
+### The LED gamut floor
+
+Every colour above is chosen to be *recognisably the theme* — but a colour
+chosen to read well on a monitor doesn't necessarily read well on an RGB
+LED. A monitor shows a colour next to a dark UI background, giving the eye
+something to compare it to; an LED drives all three channels hard with
+nothing around it. A pale, low-chroma colour like Blackgold's `foreground`
+(`#ebdbb2`, "cream") reads unambiguously warm/gold on a monitor and
+washed-out pink-white on hardware — not because the palette logic is wrong
+(it's arithmetically correct gold, hue and all), but because the display
+gamut is completely different. Investigating a user report of `palette`
+mode "making the keys pink" on Blackgold confirmed exactly this: the
+synthesised palette was correct, and only the low-chroma entries looked
+off, on hardware only.
+
+`lib/render.py: _led_gamut_adjust()` corrects this once, at the actual
+point of emission — the one place every mode's colours pass through on
+their way to `spectrum.build_effect()` — so it applies uniformly to
+`accent`, `layered`, `palette`, and `effect` alike, regardless of whether a
+colour came from the theme verbatim or from `palette.synthesize()`. It
+lifts a colour's *HSV* saturation (`(max−min)/max` of the channel values)
+toward `LED_SATURATION_FLOOR` (0.5) while preserving hue exactly — HSV,
+not the HLS saturation the rest of `lib/palette.py` uses, because the two
+disagree precisely where it matters: HLS saturation is normalised against
+how much room is left to black/white at a colour's own lightness, so a
+very light colour's small absolute chroma reads as a *large* fraction of
+that tiny remaining room (`#ebdbb2` scores 0.59 in HLS — "already
+saturated"). HSV saturation instead asks how far below the brightest
+channel the other two fall, which is what actually predicts an LED's
+channel imbalance (`#ebdbb2` scores 0.24 there). The lift itself is a
+ramp, not a flat cutoff, shaped exactly like `palette._saturation_floor()`
+and reusing `palette.SATURATION_RAMP_END` as its own epsilon rather than
+inventing a fourth achromatic threshold: a colour with genuinely no hue
+(`#808080` and family, any grey theme) has HSV saturation 0.0, so the ramp
+is 0 and it comes back byte-identical — lifting it would manufacture a hue
+the theme never specified, the exact defect this codebase has fixed
+repeatedly elsewhere (see `_saturation_floor()`'s history above). 0.5 was
+tuned by eye against Blackgold's own five palette-mode region colours:
+`home` (S 0.53) and `modifier` (S 0.59) already read as gold and must be
+left alone; `function` (S 0.24), `upper` (S 0.29), and `lower` (S 0.35) all
+read as washed-out and must not — 0.5 sits strictly between the two
+groups.
+
+Boosting saturation at fixed HSV *value* can quietly drag a colour's HLS
+*lightness* down below `MIN_LIGHTNESS` (the same "does this read as a lit
+LED" gate synthesis uses); `_led_gamut_adjust()` compensates by raising
+value just enough to hold lightness at `MIN_LIGHTNESS`, never lower than
+the colour's own value. A subtler, second-order problem showed up testing
+this against Blackgold's actual six palette-mode colours: several
+same-hue tonal variants below the floor carry part of their original
+separation *in their own differing saturation* (a darker rung naturally
+reaches higher chroma before clipping), which the floor — clamping every
+one of them to the *same* flat value — erases, leaving lightness alone to
+carry more separation than it was sized for. Measured directly:
+`function` and `home` (untouched, already above the floor) landed only 14
+redmean units apart post-floor despite clearing `MIN_DISTANCE` (60)
+comfortably pre-floor. `lib/render.py: _adjust_and_respace()` repairs this
+on the finished list of colours for a single render call (`palette` mode's
+regions, `effect` mode's cycling colours): colours the floor left
+untouched are never moved — "already-saturated colour is left alone" holds
+absolutely — and only floor-lifted colours are nudged along a lightness
+ladder (same hue, same floor-lifted saturation, nearest-to-original first)
+until they clear `MIN_DISTANCE` from everything already placed.
+
+For Blackgold's actual `palette`-mode region colours, the floor (plus the
+distinctness repair it triggers for two of them) takes `#EBDBB2 → #EFD694`
+(`function`), `#D6C498 → #C59C37` (`upper`), `#C1AE7E → #D0BB86`
+(`lower`), while `#EAC76D` (`home`) and `#D3B056` (`modifier`) — already
+past the floor — are untouched.
+
+This is a deliberate, narrow relaxation of one previously-absolute
+property: a theme defining all six named colours used to be emitted
+byte-for-byte verbatim (`palette.synthesize()`'s own contract, still true
+in isolation — see its docstring and
+`test/test_palette.py: test_full_palette_theme_is_returned_unchanged_by_synthesis_itself`).
+A pale *declared* colour washes out on an LED exactly like a pale
+*synthesised* one, so past this point "unchanged" means hue unchanged, not
+bytes unchanged — see
+`test/test_render.py: test_palette_mode_preserves_hue_of_a_full_named_theme_even_though_bytes_change`.
+
+**The `layered` strip, when the theme has no `muted`.** The strip used to
+fall back to a hardcoded `#333333` — a colour found nowhere in the theme,
+the same "invents a colour the theme never specified" defect fixed
+everywhere above. Blackgold has no `muted`, so this was its actual shape:
+khaki keys and a grey strip belonging to no theme. `lib/render.py:
+_derive_strip_color()` instead derives a same-hue, same-saturation, darker
+relative of the keyboard colour — clamped to `MIN_LIGHTNESS` so it never
+reads as an off LED, and only tried if it (once both it and the keyboard
+colour pass through `_led_gamut_adjust()`, the same floor they'll each
+actually get at emission) still clears `MIN_DISTANCE` from the keyboard
+colour; a keyboard colour too dark for "darker" to create that separation
+gets a lighter strip instead, so the strip is always pushed *away* from
+the keyboard colour rather than converging on it. Real theme accents are
+essentially never dark enough to hit that fallback path.
 
 ### `keyboard.rgb`
 
