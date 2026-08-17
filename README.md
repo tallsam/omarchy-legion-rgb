@@ -314,19 +314,43 @@ For a theme missing some or all of the named palette, `synthesize()` instead:
    `background` is usually too dark to use as-is — a near-black LED reads
    as an off key, not a palette colour — so it's first lifted into a
    visible lightness band, preserving its hue and saturation exactly
-   (`_lift_background()`). Either anchor only counts as a "dominant seed"
-   at all once its saturation clears `DOMINANT_SATURATION_THRESHOLD`
-   (reuses `MIN_SATURATION`, 0.35) — otherwise its hue isn't trusted as a
-   source. This is what keeps Blackgold's near-black `#0D0D0D` background
-   from ever injecting grey: it fails that check and is skipped entirely,
-   leaving its cream-gold `foreground` to carry the palette instead (with
-   `accent` still just the one-slot khaki highlight). If *neither*
-   foreground nor background clears the threshold, this falls back to the
-   original accent-led anchor list — `accent`, `foreground`, `muted`,
-   `selection`, `bright_foreground`, `light_foreground`, and `keyboard.rgb`
-   if present — keeping only the ones that are both visibly lit and
-   distinguishable from what's already chosen, verbatim, even if two
-   anchors differ in hue (they're the theme's own colours).
+   (`_lift_background()`).
+
+   How much either anchor actually *influences the fill* is continuous, not
+   a switch: `_hue_trust()` ramps an anchor's trust from 0 at
+   `DOMINANT_SATURATION_THRESHOLD` (reuses `MIN_SATURATION`, 0.35) up to 1
+   by `HUE_TRUST_FULL_SATURATION` (0.40), and every "how much of the fill
+   does this anchor get" decision is weighted by that ramp rather than an
+   all-or-nothing gate. When both foreground and background qualify, the
+   fill is split between them in proportion to their own trust — at full
+   trust on both sides that's a true 50/50, not one seed taking the entire
+   ladder (an earlier version of this mechanism got that ratio backwards:
+   the weight meant "100% to the secondary seed", so any ordinarily-
+   saturated background silently claimed the *whole* fill regardless of
+   foreground, the same "one seed takes everything" failure this rework
+   exists to eliminate, just relocated from accent to background). When
+   only one of the two is present, its fill is blended with `accent`
+   instead, so a theme with only `accent` + a borderline-saturation
+   `foreground` doesn't flip between two structurally different algorithms
+   at a single ~0.01 saturation step — it ramps in gradually either side of
+   the threshold.
+
+   `background`'s *participation* stays a hard, non-negotiable gate,
+   though — below `DOMINANT_SATURATION_THRESHOLD` it contributes no hue at
+   all, not even a barely-weighted one, since hue is undefined at zero
+   saturation and any contribution would leak grey into the palette. This
+   is what keeps Blackgold's near-black `#0D0D0D` background from ever
+   injecting grey: it fails that check and is excluded outright, leaving
+   its cream-gold `foreground` to carry the palette instead (with `accent`
+   still just the one-slot khaki highlight). `foreground` has no such hard
+   exclusion — it's always a candidate seed when present and lit, with low
+   trust simply keeping its influence small. If *neither* foreground nor
+   background is defined at all, this falls back to the original
+   accent-led anchor list — `accent`, `foreground`, `muted`, `selection`,
+   `bright_foreground`, `light_foreground`, and `keyboard.rgb` if present —
+   keeping only the ones that are both visibly lit and distinguishable from
+   what's already chosen, verbatim, even if two anchors differ in hue
+   (they're the theme's own colours).
 3. If that still isn't enough, synthesises further colours *tonally*:
    same-hue variants of the anchors already found, walking lightness across
    a fixed ladder and nudging saturation a little, via the stdlib
@@ -388,10 +412,11 @@ highlight, and four more gold/tan shades filling out the rest, all within a
 tight hue band — instead of six copies of khaki, and instead of a
 hue-rotated rainbow. For Sunkissed (`accent #4a8e8f` teal,
 `foreground #f0d9b5` light yellow, `background #2d2013` dark brown — usable,
-lifted), this produces `#F0D9B5`, `#8F663D`, `#4A8E8F`, `#6C5034`,
-`#C47E37`, `#B8895A` — light-yellow `foreground` and warm-brown
-lifted-`background` shades making up the majority, teal `accent` appearing
-exactly once. (These exact bytes aren't a contract — `test/test_palette.py`
+lifted), this produces `#F0D9B5`, `#8F663D`, `#4A8E8F`, `#DBBF92`,
+`#6C5034`, `#F0BA66` — light-yellow `foreground` and warm-brown
+lifted-`background` shades splitting the majority roughly evenly, teal
+`accent` appearing exactly once. (These exact bytes aren't a contract —
+`test/test_palette.py`
 pins the *properties* this must satisfy — dominant-family majority, one
 highlight slot, six mutually distinct colours, nothing off — as the primary
 check, with today's actual output kept only as a supplementary reference.)

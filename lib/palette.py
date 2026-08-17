@@ -24,11 +24,18 @@ so those two, not `accent`, are the primary synthesis seeds (see
 `_dominant_seeds`), balanced against each other with `accent`/`base` capped
 to a one-slot highlight. `background` is usually too dark to use verbatim
 (a near-black LED reads as "off"), so it's lifted into a visible lightness
-band first, preserving its hue and saturation (see `_lift_background`) —
-and only used at all when that hue is trustworthy, i.e. meaningfully
-saturated (see DOMINANT_SATURATION_THRESHOLD), so a near-black background
-like Blackgold's never injects grey. When neither foreground nor background
-qualifies, synthesis falls back to the original accent-led behaviour below.
+band first, preserving its hue and saturation (see `_lift_background`).
+How much either anchor actually influences the result is continuous, not a
+switch: `_hue_trust` ramps an anchor's influence in as its saturation
+clears DOMINANT_SATURATION_THRESHOLD, rather than flipping it from "unused"
+to "fully used" at a single point — see `_synthesize_dominant`. The one
+hard exception is `background`'s *participation* — a near-black background
+like Blackgold's is excluded outright, never even barely-weighted, or it
+would inject grey; `foreground` has no such exclusion, since a genuinely
+achromatic foreground is a much rarer real-world case and its low trust
+already keeps its influence negligible. When neither foreground nor
+background is defined at all, synthesis falls back to the original
+accent-led behaviour below.
 """
 
 import colorsys
@@ -174,26 +181,58 @@ _HUE_NUDGE_DEGREES = (0, 18, -18, 32, -32, 45, -45, 60, -60)
 #
 # The fix treats `foreground` and a lightness-lifted `background` as the
 # theme's dominant character (balanced against each other via
-# `_weighted_round_robin_variants`), and `accent`/`base` as a one-slot
-# highlight (see `_synthesize_dominant`). This only activates when at least
-# one of foreground/background has a hue worth trusting — see
-# `_dominant_seeds` and DOMINANT_SATURATION_THRESHOLD. When neither
-# qualifies (no foreground or background defined, or both too close to
-# achromatic to have a meaningful hue — e.g. Blackgold's near-black
-# `#0D0D0D` background with no foreground at all would also fall here),
-# this falls back to the untouched pre-existing accent-led synthesis below.
+# `_weighted_round_robin_variants`, weighted by `_hue_trust` — see below),
+# and `accent`/`base` as a one-slot highlight (see `_synthesize_dominant`).
+# This only activates when at least one of foreground/background is present
+# — see `_dominant_seeds`. When neither is defined at all, this falls back
+# to the untouched pre-existing accent-led synthesis below.
+#
+# Two defects lived in an earlier version of this mechanism, both closed by
+# routing every "how much of the fill does this anchor get" decision
+# through the single continuous `_hue_trust` ramp below, rather than a
+# per-case hand-rolled formula or a hard yes/no gate:
+#
+# 1. The background/foreground round-robin split was fed a weight that
+#    ramped 0..1, but "1" was documented (wrongly) as "an even split" when
+#    `_weighted_round_robin_variants`'s actual contract is "this fraction
+#    goes entirely to the secondary seed". Any theme with a background
+#    saturation >=0.40 — ordinary — got a fill drawn *entirely* from
+#    background, zero from foreground: the exact "piling derivations onto
+#    one seed" anti-pattern this module exists to eliminate, just relocated
+#    from accent to background. Sunkissed's own background (S~0.41) hit
+#    this; it only looked balanced because its foreground/background hues
+#    are a mere 7 degrees apart. Fixed by making the two-seed split
+#    *proportional* to each seed's own trust (`bg_trust / (fg_trust +
+#    bg_trust)`) rather than handing the ramp's ceiling straight to
+#    "background" — at full trust on both sides that ceiling is a true 0.5,
+#    an even split.
+# 2. `foreground` participation was a hard boolean gate at
+#    DOMINANT_SATURATION_THRESHOLD: a theme with only `accent` + a
+#    borderline-saturation `foreground` (no usable background) flipped
+#    between two *structurally different* algorithms — the accent-led
+#    fallback below the gate, foreground-led synthesis above it — with no
+#    ramp between them. Measured: a ~0.01 saturation change (a handful of
+#    8-bit units) inverted which hue family held the majority (5 accent : 1
+#    foreground became 1 : 5). Fixed by dropping the hard gate for
+#    foreground *participation* (it's now always a candidate seed whenever
+#    present and lit — see `_dominant_seeds`) and letting `_hue_trust` alone
+#    determine its influence over the fill, exactly like background's
+#    blend with accent below the gate already did in the single-seed case.
+#    `background`'s *participation* gate is intentionally kept hard (see
+#    `_dominant_seeds`) — that one is non-negotiable (a near-black
+#    background must never contribute a hue at all, not even a
+#    barely-weighted one); only its *share once included* needed to stop
+#    being all-or-nothing.
 
-# Saturation below which an anchor's *hue* is not trusted as a synthesis
-# source at all, whether that anchor is `foreground` or `background`.
-# Reuses MIN_SATURATION rather than inventing a second magic number: it's
-# already this module's calibrated boundary for "genuinely has a hue" vs
-# "close enough to grey/white that hue is noise, not signal" — see e.g. the
-# vivid-blue fixture's near-white foreground (S~0.20), which every existing
-# test already treats as noise via this same MIN_SATURATION check. Reusing
-# it here means that exact fixture's `foreground` still fails the dominant-
-# seed gate (0.20 < 0.35) and that theme's synthesis is untouched by this
-# change, while Sunkissed's background (S~0.41) and foreground (S~0.66),
-# and Blackgold's foreground (S~0.59), all clear it comfortably.
+# Saturation below which an anchor's hue carries no trust at all as a
+# synthesis source (`_hue_trust` returns exactly 0). Reuses MIN_SATURATION
+# rather than inventing a second magic number: it's already this module's
+# calibrated boundary for "genuinely has a hue" vs "close enough to grey/
+# white that hue is noise, not signal". This is the *trust* floor, not a
+# participation gate for foreground — see `_hue_trust` and `_dominant_seeds`
+# for how each anchor actually uses it. `background`'s participation gate
+# is the one place this remains hard: below this threshold, background is
+# not merely low-trust, it's excluded from the palette entirely.
 DOMINANT_SATURATION_THRESHOLD = MIN_SATURATION
 
 # The lightness a too-dark background is lifted to before use as a seed —
@@ -206,17 +245,20 @@ DOMINANT_SATURATION_THRESHOLD = MIN_SATURATION
 # around it rather than clipping against MAX_LIGHTNESS.
 BACKGROUND_LIFT_LIGHTNESS = 0.4
 
-# Once background clears DOMINANT_SATURATION_THRESHOLD, its *share* of the
-# foreground/background round-robin ramps from ~0 (right at the gate) up to
-# a full 1:1 split by this saturation, rather than jumping straight to a
-# full share the instant it clears the gate — the "no cliff at the
-# threshold" property this module has consistently required elsewhere
-# (see SATURATION_RAMP_END). The 0.05 span above the gate is deliberately
-# narrow: Sunkissed's own background (S~0.41) is already well past it and
-# reaches a full, balanced split, while a background only barely above the
-# gate (S~0.36) still reads as mostly foreground with background just
-# starting to show through, not an instant 50/50 split.
-DOMINANT_BALANCE_FULL_SATURATION = DOMINANT_SATURATION_THRESHOLD + 0.05
+# Saturation at which an anchor's `_hue_trust` reaches 1 (full trust) —
+# below DOMINANT_SATURATION_THRESHOLD trust is 0, between the two it ramps
+# linearly, at or above this it's flat at 1. Applies identically to
+# foreground and background (see `_hue_trust`), so crossing
+# DOMINANT_SATURATION_THRESHOLD from either side never flips an anchor's
+# contribution from "gets nothing" to "gets everything" in a single step —
+# the "no cliff at the threshold" property this module has consistently
+# required elsewhere (see SATURATION_RAMP_END). The 0.05 span above the
+# gate is deliberately narrow: Sunkissed's own background (S~0.41) and
+# foreground (S~0.66) are both already well past it and reach full trust,
+# while an anchor only barely above the gate (S~0.36) still carries most of
+# its influence from whatever it's blended against, not an instant
+# full-strength takeover.
+HUE_TRUST_FULL_SATURATION = DOMINANT_SATURATION_THRESHOLD + 0.05
 
 # A highlight is capped at this many slots regardless of how many the
 # requested `count` leaves spare after the dominant seeds — "roughly one
@@ -378,22 +420,28 @@ def _lift_background(bg: Color) -> Color:
 
 
 def _dominant_seeds(colors: dict) -> tuple[Color | None, Color | None]:
-    """(foreground, lifted background) seeds trustworthy as the palette's
-    dominant hue source — either may be None if that anchor is missing,
-    unparseable, unlit, or too close to achromatic to have a meaningful hue
-    (see DOMINANT_SATURATION_THRESHOLD). `background` is lifted into a
-    visible lightness band (see `_lift_background`) before its saturation is
-    checked and before it's returned, so a caller never sees it at its own
-    too-dark raw lightness.
+    """(foreground, lifted background) candidates for the palette's dominant
+    character — either may be None.
+
+    `foreground` participates whenever it's present and lit, *regardless of
+    its own saturation*: trust in its hue is a continuous question handled
+    downstream by `_hue_trust` (see `_synthesize_dominant`), not a
+    participation gate here. Excluding it outright below some saturation
+    would flip which of two structurally different algorithms runs right at
+    that boundary — exactly the cliff `_hue_trust` exists to avoid (see the
+    module-level comment above DOMINANT_SATURATION_THRESHOLD).
+
+    `background` is different: it keeps a hard participation gate at
+    DOMINANT_SATURATION_THRESHOLD, non-negotiable, because a near-black
+    background (e.g. Blackgold's `#0D0D0D`) must never contribute a hue at
+    all — hue is mathematically undefined at zero saturation, so even a
+    barely-weighted contribution would inject grey. When it does qualify,
+    it's lifted into a visible lightness band (see `_lift_background`)
+    before its saturation is (re-)checked and before it's returned, so a
+    caller never sees it at its own too-dark raw lightness.
     """
     foreground = _foreground_anchor(colors)
-    fg_seed = (
-        foreground
-        if foreground is not None
-        and _is_lit(foreground)
-        and _saturation(foreground) >= DOMINANT_SATURATION_THRESHOLD
-        else None
-    )
+    fg_seed = foreground if foreground is not None and _is_lit(foreground) else None
 
     background = _background_anchor(colors)
     bg_seed = None
@@ -403,13 +451,20 @@ def _dominant_seeds(colors: dict) -> tuple[Color | None, Color | None]:
     return fg_seed, bg_seed
 
 
-def _background_balance_weight(background_saturation: float) -> float:
-    """The lifted background's share of the foreground/background
-    round-robin, ramping from 0 at DOMINANT_SATURATION_THRESHOLD (the gate
-    it just cleared) to 1 (an even split) by DOMINANT_BALANCE_FULL_SATURATION.
+def _hue_trust(saturation: float) -> float:
+    """How much an anchor's hue should be trusted as a dominant synthesis
+    source, continuous in `saturation`: 0 at or below
+    DOMINANT_SATURATION_THRESHOLD, ramping linearly up to 1 by
+    HUE_TRUST_FULL_SATURATION, flat at 1 beyond.
+
+    This is the single mechanism behind every "how much of the fill slots
+    does this anchor get" decision in `_synthesize_dominant` — background
+    alone vs. accent, foreground alone vs. accent, and foreground vs.
+    background when both qualify — so an anchor's influence always ramps in
+    rather than switching on all at once at a boundary.
     """
-    span = DOMINANT_BALANCE_FULL_SATURATION - DOMINANT_SATURATION_THRESHOLD
-    ramp = (background_saturation - DOMINANT_SATURATION_THRESHOLD) / span
+    span = HUE_TRUST_FULL_SATURATION - DOMINANT_SATURATION_THRESHOLD
+    ramp = (saturation - DOMINANT_SATURATION_THRESHOLD) / span
     return min(max(ramp, 0.0), 1.0)
 
 
@@ -447,21 +502,27 @@ def _synthesize_dominant(
     least one of `fg_seed`/`bg_seed` is not None — callers only reach this
     via `_dominant_seeds` finding one.
 
-    When background is the *only* dominant seed (no usable foreground), its
-    share of the remaining slots is blended with `base` (accent) via
-    `_background_balance_weight` rather than handed the ladder outright —
-    background only just cleared DOMINANT_SATURATION_THRESHOLD in that
-    zone, and accent stepping in to fill the rest is a continuation of the
-    same "accent carries it when nothing else qualifies" behaviour used
-    when background doesn't clear the gate at all, not a highlight overflow
-    — so it isn't counted against ACCENT_HIGHLIGHT_MAX_SLOTS. This keeps the
-    DOMINANT_SATURATION_THRESHOLD crossing smooth for a background-only
-    theme (see test_no_abrupt_jump_in_background_family_presence_around_the_gate):
-    without it, a background at saturation 0.351 would instantly hand over
-    ~5 of 6 slots that a background at 0.349 handed to accent entirely.
-    When foreground is also present, foreground already fills that role on
-    the low side of the ramp (see the two-seed branch below), so no such
-    blend is needed there.
+    Every fill-slot split below is weighted by `_hue_trust`, not a hard
+    on/off decision:
+
+    - Two seeds (`fg_seed` and `bg_seed` both present): the fill is split
+      between them in proportion to each one's own trust
+      (`bg_trust / (fg_trust + bg_trust)`) — at full trust on both sides
+      that's a true 0.5, an even split, not "background takes the ladder
+      outright" (see the module comment above DOMINANT_SATURATION_THRESHOLD
+      for the bug this replaced).
+    - One seed only: the fill is blended between that seed and `base`
+      (accent), weighted by the seed's own trust — accent fills in for
+      however much of the seed's own hue isn't yet trusted. This is why a
+      background-only theme's fill doesn't jump straight from "all accent"
+      to "all background" the instant background clears
+      DOMINANT_SATURATION_THRESHOLD, and — since `fg_seed` is no longer
+      gated by its own saturation (see `_dominant_seeds`) — why a
+      foreground-only theme gets the identical smoothing across its own
+      threshold crossing, closing what used to be a second, un-smoothed
+      cliff. Accent stepping in here isn't counted against
+      ACCENT_HIGHLIGHT_MAX_SLOTS — it's a continuation of "accent carries it
+      when nothing else is trusted yet", not a highlight overflow.
     """
 
     def try_add(candidate: Color | None) -> bool:
@@ -477,24 +538,26 @@ def _synthesize_dominant(
 
     if len(result) < count:
         if fg_seed is not None and bg_seed is not None:
-            background = _background_anchor(colors)
-            bg_weight = _background_balance_weight(_saturation(background))
-            for candidate in _weighted_round_robin_variants(fg_seed, bg_seed, bg_weight):
+            fg_trust = _hue_trust(_saturation(fg_seed))
+            bg_trust = _hue_trust(_saturation(_background_anchor(colors)))
+            total_trust = fg_trust + bg_trust
+            bg_share = bg_trust / total_trust if total_trust > 0 else 0.5
+            for candidate in _weighted_round_robin_variants(fg_seed, bg_seed, bg_share):
                 if len(result) >= count:
                     break
                 try_add(candidate)
         elif bg_seed is not None:
-            background = _background_anchor(colors)
-            bg_weight = _background_balance_weight(_saturation(background))
-            for candidate in _weighted_round_robin_variants(base, bg_seed, bg_weight):
+            bg_trust = _hue_trust(_saturation(_background_anchor(colors)))
+            for candidate in _weighted_round_robin_variants(base, bg_seed, bg_trust):
                 if len(result) >= count:
                     break
                 try_add(candidate)
         else:
-            for sat_step, rung_index in enumerate(_rungs_by_proximity(_lightness(fg_seed))):
+            fg_trust = _hue_trust(_saturation(fg_seed))
+            for candidate in _weighted_round_robin_variants(base, fg_seed, fg_trust):
                 if len(result) >= count:
                     break
-                try_add(_tonal_variant(fg_seed, rung_index, sat_step))
+                try_add(candidate)
 
     # Safety valve: a second highlight slot, only reached if the dominant
     # seeds' full ladders still couldn't fill `count` (not the common case

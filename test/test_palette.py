@@ -246,9 +246,13 @@ def test_vivid_blue_output_still_satisfies_every_required_property():
     for i, a in enumerate(result):
         for b in result[i + 1:]:
             assert palette.distance(a, b) >= palette.MIN_DISTANCE, (a, b)
-    # Supplementary, not primary — see the Blackgold test above.
+    # Supplementary, not primary — see the Blackgold test above. Same set of
+    # colours as before the foreground-gate continuity fix, just reordered
+    # (foreground is now tried first, since it's no longer excluded from
+    # `_dominant_seeds` below DOMINANT_SATURATION_THRESHOLD — see
+    # `test_vivid_blue_foreground_is_included_as_a_low_trust_seed`).
     assert result == [
-        (50, 152, 250), (245, 245, 240), (105, 173, 238),
+        (245, 245, 240), (50, 152, 250), (105, 173, 238),
         (0, 128, 251), (141, 195, 247), (0, 105, 206),
     ], "supplementary snapshot — a change here is fine iff the properties above still pass"
 
@@ -564,17 +568,110 @@ def test_saturated_background_and_saturated_accent_balance():
         assert palette._lightness(c) >= palette.MIN_LIGHTNESS, c
 
 
-# -- an unsaturated background/foreground must not become a hue source -----
+# -- Critical fix: the two-seed fill must actually split, not hand ----------
+# -- everything to whichever seed the weight formula was miscalibrated ------
+# -- toward -------------------------------------------------------------
+#
+# `_background_balance_weight`'s ramp used to be documented as reaching "1
+# (an even split)" and fed straight to `_weighted_round_robin_variants` as
+# `secondary_weight` — whose actual contract is "this fraction goes
+# entirely to the secondary seed". So a fully-trusted background got 100%
+# of the fill, 0% from foreground: any ordinary background (S>=0.40) piled
+# every fill slot onto itself, the exact "one seed takes everything"
+# anti-pattern this module exists to eliminate, just relocated from accent
+# to background. Sunkissed's own background (S~0.41) hit this and only
+# looked balanced because its foreground/background hues are ~7 degrees
+# apart — not distinguishable enough for a by-eye check to catch it.
+# `_hue_trust`-proportional splitting fixes it: at full trust on both
+# sides, each seed's share is trust/(trust+trust) = 0.5, a true even split.
 
 
-def test_dominant_seeds_excludes_low_saturation_foreground_and_background():
-    # Both below DOMINANT_SATURATION_THRESHOLD: neither should be picked as
-    # a dominant seed, so this must fall back to the untouched accent-led
-    # behaviour (same shape as the vivid-blue fixture already covers).
+def test_two_seed_fill_splits_between_families_when_hues_are_distinguishable():
+    # accent red, foreground green, background blue — three genuinely
+    # distinguishable hues, so a miscalibrated weight that hands the fill
+    # entirely to one seed is visible in the family counts, unlike
+    # Sunkissed's close foreground/background hues.
+    colors = {"accent": "#c0392b", "foreground": "#2ecc71", "background": "#1a2a6c"}
+    accent_color = (0xC0, 0x39, 0x2B)
+    foreground_color = (0x2E, 0xCC, 0x71)
+    background_color = (0x1A, 0x2A, 0x6C)
+    result = palette.synthesize(colors, 6, base=accent_color)
+    assert len(result) == 6
+    assert len(set(result)) == 6, result
+
+    accent_hue = palette._hue_degrees(accent_color)
+    fg_hue = palette._hue_degrees(foreground_color)
+    bg_hue = palette._hue_degrees(background_color)
+    accent_slots = [c for c in result if _hue_family(c, accent_hue)]
+    fg_slots = [c for c in result if _hue_family(c, fg_hue)]
+    bg_slots = [c for c in result if _hue_family(c, bg_hue)]
+
+    assert len(accent_slots) == 1, (accent_slots, result)
+    # Both families get a comparable share of the fill — neither one
+    # collapses to just its own verbatim seed while the other takes
+    # everything else (the bug: fg_slots == 1, bg_slots == 4).
+    assert len(fg_slots) >= 2, (fg_slots, result)
+    assert len(bg_slots) >= 2, (bg_slots, result)
+    for c in result:
+        assert palette._lightness(c) >= palette.MIN_LIGHTNESS, c
+
+
+# -- Critical fix: foreground's own gate must not be an un-smoothed cliff --
+#
+# `foreground` participation used to be hard-gated at
+# DOMINANT_SATURATION_THRESHOLD exactly like background's still is. Unlike
+# background, foreground has no non-negotiable "must never contribute"
+# rule (see `_dominant_seeds`'s docstring) — so gating it the same way just
+# meant a theme with only `accent` + a borderline-saturation `foreground`
+# (no usable background — an ordinary shape, not a constructed edge case)
+# flipped between two structurally different algorithms right at the gate:
+# accent-led fallback below it, foreground-led synthesis above it, with
+# nothing in between. Measured: a ~0.01 saturation change (a handful of
+# 8-bit units, imperceptible) inverted which family held the majority (5
+# accent : 1 foreground on one side of the gate, 1 : 5 on the other).
+
+
+def test_no_abrupt_family_flip_around_the_foreground_dominant_threshold():
+    # Sweep foreground saturation through a window straddling
+    # DOMINANT_SATURATION_THRESHOLD (0.35), accent/hue/lightness held fixed,
+    # no background at all. The accent-family slot count must change
+    # gradually across the gate, not invert in a single small step.
+    hue, lightness = 200 / 360, 0.5
+    accent_color = (0xC0, 0x39, 0x2B)
+    accent_hue = palette._hue_degrees(accent_color)
+    previous_seed = None
+    previous_count = None
+    for i in range(300, 401):  # saturation 0.300 .. 0.400, brackets the gate
+        s = i / 1000
+        r, g, b = colorsys.hls_to_rgb(hue, lightness, s)
+        fg = (round(r * 255), round(g * 255), round(b * 255))
+        if fg == previous_seed:
+            continue  # 8-bit rounding can repeat a seed; not a real step
+        colors = {"accent": "#c0392b", "foreground": "#%02x%02x%02x" % fg}
+        result = palette.synthesize(colors, 6, base=accent_color)
+        count = len([c for c in result if _hue_family(c, accent_hue)])
+        if previous_count is not None:
+            assert abs(count - previous_count) <= 2, (i, s, count, previous_count)
+        previous_seed, previous_count = fg, count
+
+
+# -- background's participation gate is hard; foreground's is not ---------
+#
+# `background` must never contribute a hue below DOMINANT_SATURATION_THRESHOLD
+# — that's the non-negotiable Blackgold rule (see
+# test_blackgold_background_is_not_used_as_a_hue_source below). `foreground`
+# has no such hard exclusion: it always participates as a candidate seed
+# when present and lit, and its *influence* over the fill is instead
+# continuous via `_hue_trust` (see test_no_abrupt_family_flip_around_the_
+# foreground_dominant_threshold below) — a hard exclusion there reproduced
+# the exact cliff this whole mechanism exists to close.
+
+
+def test_dominant_seeds_excludes_low_saturation_background_but_not_foreground():
     fg_seed, bg_seed = palette._dominant_seeds(
         {"foreground": "#dddddd", "background": "#111112"}
     )
-    assert fg_seed is None
+    assert fg_seed == (0xDD, 0xDD, 0xDD)
     assert bg_seed is None
 
 
@@ -589,16 +686,20 @@ def test_dominant_seeds_includes_saturated_background_lifted():
     assert abs(lifted_s - raw_s) < 0.01
 
 
-def test_vivid_blue_foreground_stays_below_the_dominant_threshold():
-    # This is the existing regression-test shape (accent + near-white
-    # foreground, no background) — confirms the near-white foreground
-    # (S~0.20) does not qualify as a dominant seed, so this theme's
-    # synthesis is untouched by the anchor rebalancing.
+def test_vivid_blue_foreground_is_included_as_a_low_trust_seed():
+    # The existing regression-test shape (accent + near-white foreground, no
+    # background): the near-white foreground (S~0.20) is still a candidate
+    # seed — it's kept verbatim, same as always — but it carries zero
+    # `_hue_trust` (below DOMINANT_SATURATION_THRESHOLD), so it contributes
+    # none of the *fill* slots, leaving this theme's synthesis
+    # property-equivalent to the pre-existing accent-led behaviour (see
+    # test_vivid_blue_output_still_satisfies_every_required_property).
     fg_seed, bg_seed = palette._dominant_seeds(
         {"accent": "#3298fa", "foreground": "#f5f5f0"}
     )
-    assert fg_seed is None
+    assert fg_seed == (0xF5, 0xF5, 0xF0)
     assert bg_seed is None
+    assert palette._hue_trust(palette._saturation(fg_seed)) == 0.0
 
 
 # -- no cliff at the dominant-seed saturation gate --------------------------
