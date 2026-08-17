@@ -302,14 +302,31 @@ through.
 For a theme missing some or all of the named palette, `synthesize()` instead:
 
 1. Takes whichever named colours the theme *does* define, verbatim.
-2. Fills the rest from the theme's other anchor colours — `accent`,
-   `foreground`, `muted`, `selection`, `bright_foreground`,
-   `light_foreground`, and `keyboard.rgb` if present — keeping only the ones
-   that are both visibly lit and distinguishable from what's already
-   chosen, verbatim, even if two anchors differ in hue (they're the theme's
-   own colours). `background` is deliberately never used as a source: it's
-   often near-black, and a near-black LED reads as an off key, not a
-   palette colour.
+2. Fills the rest from the theme's own character. `foreground` and
+   `background` carry a theme's actual identity — `accent` is meant to be a
+   small highlight in the source UI, not the theme itself — so those two,
+   not `accent`, are the primary seeds (`lib/palette.py: _dominant_seeds()`),
+   balanced against each other, with `accent`/`keyboard.rgb` capped to
+   roughly one slot in six (two at most) as a highlight. This is what fixed
+   Sunkissed ("mostly brown and light yellow", accent teal): it used to
+   read as five-sixths teal because `accent` was seeded first and exhausted
+   its own tonal ladder before anything else got a turn.
+   `background` is usually too dark to use as-is — a near-black LED reads
+   as an off key, not a palette colour — so it's first lifted into a
+   visible lightness band, preserving its hue and saturation exactly
+   (`_lift_background()`). Either anchor only counts as a "dominant seed"
+   at all once its saturation clears `DOMINANT_SATURATION_THRESHOLD`
+   (reuses `MIN_SATURATION`, 0.35) — otherwise its hue isn't trusted as a
+   source. This is what keeps Blackgold's near-black `#0D0D0D` background
+   from ever injecting grey: it fails that check and is skipped entirely,
+   leaving its cream-gold `foreground` to carry the palette instead (with
+   `accent` still just the one-slot khaki highlight). If *neither*
+   foreground nor background clears the threshold, this falls back to the
+   original accent-led anchor list — `accent`, `foreground`, `muted`,
+   `selection`, `bright_foreground`, `light_foreground`, and `keyboard.rgb`
+   if present — keeping only the ones that are both visibly lit and
+   distinguishable from what's already chosen, verbatim, even if two
+   anchors differ in hue (they're the theme's own colours).
 3. If that still isn't enough, synthesises further colours *tonally*:
    same-hue variants of the anchors already found, walking lightness across
    a fixed ladder and nudging saturation a little, via the stdlib
@@ -363,14 +380,21 @@ an off LED. 60 is calibrated for *tonal* spacing — same-hue lightness/
 saturation steps score lower on this metric than hue-rotated ones do, and
 still read as clearly distinct bands on the keyboard.
 
-For Blackgold's anchors (`accent #6E6A58`, `foreground #ebdbb2`), this
-produces `#6E6A58`, `#EBDBB2`, `#8B7E43`, `#AA9A52`, `#5D542D`, `#BAAC6F` —
-khaki, cream-gold, and four more olive/tan shades, all within a ~6-degree
-hue band — instead of six copies of khaki, and instead of a hue-rotated
-rainbow. (These exact bytes aren't a contract — `test/test_palette.py`
-pins the *properties* this must satisfy — gold/khaki family, six mutually
-distinct colours, nothing off — as the primary check, with today's actual
-output kept only as a supplementary snapshot.)
+For Blackgold's anchors (`accent #6E6A58`, `foreground #ebdbb2`,
+`background #0D0D0D` — unusable, near-black), this produces `#EBDBB2`,
+`#6E6A58`, `#D6C498`, `#EAC76D`, `#C1AE7E`, `#D3B056` — cream-gold
+`foreground` leading, khaki `accent` appearing exactly once as the
+highlight, and four more gold/tan shades filling out the rest, all within a
+tight hue band — instead of six copies of khaki, and instead of a
+hue-rotated rainbow. For Sunkissed (`accent #4a8e8f` teal,
+`foreground #f0d9b5` light yellow, `background #2d2013` dark brown — usable,
+lifted), this produces `#F0D9B5`, `#8F663D`, `#4A8E8F`, `#6C5034`,
+`#C47E37`, `#B8895A` — light-yellow `foreground` and warm-brown
+lifted-`background` shades making up the majority, teal `accent` appearing
+exactly once. (These exact bytes aren't a contract — `test/test_palette.py`
+pins the *properties* this must satisfy — dominant-family majority, one
+highlight slot, six mutually distinct colours, nothing off — as the primary
+check, with today's actual output kept only as a supplementary reference.)
 
 ### `keyboard.rgb`
 
@@ -454,12 +478,13 @@ fail silently on such a machine. The v4-then-v3 path order was confirmed by
 reading `currentThemePath` in `/usr/share/omarchy/shell/Commons/Color.qml`.
 
 Relevant keys read from `colors.toml`: `accent` (used by `accent`/`layered`/
-`palette` modes as the base colour, and also as a synthesis anchor) and
+`palette` modes as the base colour, and also as a synthesis highlight) and
 `muted` (used by `layered` mode for the strip, and also as a synthesis
 anchor), plus the named palette (`red`, `yellow`, `green`, `cyan`, `blue`,
-`magenta`) and the remaining anchor colours (`foreground`, `selection`,
-`bright_foreground`, `light_foreground`) used to synthesise `palette` and
-`effect` modes' colours when the named palette is incomplete — see
+`magenta`) and `foreground`/`background` (the primary synthesis seeds) and
+the remaining fallback anchor colours (`selection`, `bright_foreground`,
+`light_foreground`) used to synthesise `palette` and `effect` modes'
+colours when the named palette is incomplete — see
 [`effect` mode's colour source, and where `palette` mode's colours come
 from](#effect-modes-colour-source-and-where-palette-modes-colours-come-from)
 above. A theme missing a key falls back to a sane default rather than

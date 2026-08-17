@@ -223,30 +223,10 @@ def test_near_achromatic_anchor_stays_grey_rather_than_snapping_to_a_hue():
         assert max(c) - min(c) <= 20, c
 
 
-def test_blackgold_output_still_satisfies_every_required_property():
-    # Property-first, not byte-pinned: exact hex values here are not a
-    # contract (they legitimately shift when the ladder/ramp is retuned —
-    # see the single-ladder collapse below). What must hold is what a
-    # person looking at the keyboard would judge: a gold/khaki family
-    # spread, six mutually distinct colours, nothing reading as off.
-    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
-    assert len(result) == 6
-    assert len(set(result)) == 6, result
-    for c in result:
-        assert palette._lightness(c) >= palette.MIN_LIGHTNESS, c
-        hue = palette._hue_degrees(c)
-        delta = min(abs(hue - 46), 360 - abs(hue - 46))
-        assert delta <= 25, (c, hue)  # gold/khaki family, not purple/green/blue/red
-    for i, a in enumerate(result):
-        for b in result[i + 1:]:
-            assert palette.distance(a, b) >= palette.MIN_DISTANCE, (a, b)
-    # Supplementary, not primary: today's actual output, so a future retune
-    # that silently breaks one of the properties above still shows up as a
-    # diff here even if it happens not to violate that specific assertion.
-    assert result == [
-        (110, 106, 88), (235, 219, 178), (139, 126, 67),
-        (170, 154, 82), (93, 84, 45), (186, 172, 111),
-    ], "supplementary snapshot — a change here is fine iff the properties above still pass"
+# NOTE: `test_blackgold_output_still_satisfies_every_required_property` is
+# redefined further down this file (anchor-rebalancing section) with updated
+# properties — the accent now appears exactly once as a highlight rather
+# than leading the palette. See that definition for the current contract.
 
 
 def test_vivid_blue_output_still_satisfies_every_required_property():
@@ -377,6 +357,272 @@ def test_saturation_floor_ramps_from_zero_to_min_saturation():
 # the saturation cliff purely as a side effect of when pass 2 happened to
 # trigger. Caught by chasing down a residual jump this fix's own boundary
 # sweep found before `seeds` was corrected to `list(result)`.
+
+
+# -- anchor rebalancing: foreground/background carry the theme, accent is ---
+# -- a highlight, for the sparse-theme path --------------------------------
+#
+# Previously `base` (accent, reinforced by `keyboard.rgb`) was seeded first
+# and its own tonal ladder was exhausted before any other anchor got a
+# look-in, so a sparse theme's palette read as "shades of the accent" no
+# matter what else the theme defined — five of Sunkissed's six slots were
+# teal despite Sunkissed being "mostly brown and light yellow". `background`
+# was also excluded entirely as a source, even though it frequently carries
+# the theme's actual dominant hue (just at a too-dark lightness for an LED).
+#
+# The fix: `foreground` and (when its hue is trustworthy) a lightness-lifted
+# `background` become the palette's dominant character, balanced against
+# each other; `accent`/`base` becomes a highlight capped to roughly one slot
+# (two at most). When neither foreground nor background has a trustworthy
+# hue, this falls back to the pre-existing accent-led behaviour untouched
+# (see DOMINANT_SATURATION_THRESHOLD below) — Blackgold's `background` and
+# the vivid-blue fixture's near-white `foreground` both exercise that
+# fallback.
+
+SUNKISSED_COLORS = {
+    "accent": "#4a8e8f",
+    "foreground": "#f0d9b5",
+    "background": "#2d2013",
+}
+SUNKISSED_ACCENT = (0x4A, 0x8E, 0x8F)
+
+
+def _hue_family(color: palette.Color, reference_hue: float, tolerance: float = 25) -> bool:
+    """Whether `color` reads as the same hue family as `reference_hue`.
+
+    Anything below 0.1 saturation is excluded — that's noise-floor territory
+    (achromatic-ramp variants of a barely-chromatic seed), not a real hue.
+    Deliberately looser than MIN_SATURATION (0.35): a theme's own anchors
+    can legitimately sit below that (e.g. Sunkissed's accent, S~0.32) while
+    still being a real, nameable hue — MIN_SATURATION is a floor for
+    *synthesised variants*, not a bar for "is this colour's hue real" (see
+    the vivid-blue fixture's near-white foreground, S~0.20, which the
+    existing tests already treat as noise — a case this looser 0.1 still
+    correctly excludes).
+    """
+    if palette._saturation(color) < 0.1:
+        return False
+    hue = palette._hue_degrees(color)
+    delta = min(abs(hue - reference_hue), 360 - abs(hue - reference_hue))
+    return delta <= tolerance
+
+
+def test_sunkissed_shape_is_brown_cream_majority_with_one_accent_slot():
+    # The user-approved target for Sunkissed: a majority of brown/tan/cream
+    # (foreground + lifted-background family) and exactly one teal
+    # (accent-family) highlight — not five of six slots reading as accent.
+    result = palette.synthesize(SUNKISSED_COLORS, 6, base=SUNKISSED_ACCENT)
+    assert len(result) == 6
+    assert len(set(result)) == 6, result
+
+    accent_hue = palette._hue_degrees(SUNKISSED_ACCENT)
+    accent_slots = [c for c in result if _hue_family(c, accent_hue)]
+    assert len(accent_slots) == 1, (accent_slots, result)
+
+    # foreground (~37 degrees) and background (~30 degrees) are close
+    # enough in hue that a single "warm brown/cream" band covers both.
+    warm_slots = [c for c in result if _hue_family(c, 33, tolerance=25)]
+    assert len(warm_slots) >= 4, (warm_slots, result)
+
+    for c in result:
+        assert palette._lightness(c) >= palette.MIN_LIGHTNESS, c
+
+
+def test_sunkissed_background_and_foreground_both_contribute_not_just_one():
+    # "Balanced between the foreground family and the lifted-background
+    # family" — neither seed should get piled on to the exclusion of the
+    # other. Foreground hue ~37deg, background hue ~30deg: close enough that
+    # a single family check can't tell them apart, so check lightness/
+    # saturation fingerprints instead — foreground is pale (L high), the
+    # lifted background is a mid-tone (its own hue/saturation preserved,
+    # lightness raised, not washed out to foreground's paleness).
+    result = palette.synthesize(SUNKISSED_COLORS, 6, base=SUNKISSED_ACCENT)
+    non_accent = [
+        c for c in result if not _hue_family(c, palette._hue_degrees(SUNKISSED_ACCENT))
+    ]
+    assert len(non_accent) == 5
+    pale = [c for c in non_accent if palette._lightness(c) >= 0.65]
+    mid_tone = [c for c in non_accent if palette._lightness(c) < 0.65]
+    assert len(pale) >= 1, non_accent
+    assert len(mid_tone) >= 1, non_accent
+
+
+def test_lifted_background_never_at_its_own_raw_dark_lightness():
+    raw_background = (0x2D, 0x20, 0x13)
+    raw_lightness = palette._lightness(raw_background)
+    result = palette.synthesize(SUNKISSED_COLORS, 6, base=SUNKISSED_ACCENT)
+    for c in result:
+        assert abs(palette._lightness(c) - raw_lightness) > 0.05, (c, raw_lightness)
+
+
+def test_lift_background_preserves_hue_and_saturation_but_raises_lightness():
+    # Tolerances here account for 8-bit RGB rounding in the HLS round-trip,
+    # not exactness in real-number HLS space.
+    raw_background = (0x2D, 0x20, 0x13)
+    h, l, s = palette._hls(raw_background)
+    lifted = palette._lift_background(raw_background)
+    lh, ll, ls = palette._hls(lifted)
+    assert abs(lh - h) < 0.01
+    assert abs(ls - s) < 0.01
+    assert ll > l
+    assert palette._is_lit(lifted)
+
+
+def test_lift_background_leaves_an_already_lit_background_unchanged():
+    # A background that's already comfortably lit shouldn't be pushed any
+    # lighter — lifting only rescues a too-dark background, it doesn't
+    # impose a fixed target lightness on every background.
+    already_lit = (0xBA, 0x8C, 0x5E)  # L ~0.55, well above the lift target
+    assert palette._lightness(already_lit) > palette.BACKGROUND_LIFT_LIGHTNESS
+    assert palette._lift_background(already_lit) == already_lit
+
+
+# -- Blackgold: background unusable, foreground carries it, accent is a ----
+# -- highlight (not the other way around) -----------------------------------
+#
+# Blackgold's background (#0D0D0D) is essentially black — hue is
+# mathematically undefined at zero saturation, and lifting it would inject
+# grey into an otherwise-correct gold palette. Per the user: "if one is
+# black, just use the other colour" — the *foreground* (`#ebdbb2`,
+# cream-gold) should carry the palette's majority, with the accent
+# (`#6E6A58`, khaki) appearing as a single highlight, the same structural
+# shape as Sunkissed just with a different colour playing the dominant role.
+
+
+def test_blackgold_background_is_not_used_as_a_hue_source():
+    near_black = (0x0D, 0x0D, 0x0D)
+    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    assert near_black not in result
+    for c in result:
+        # No greys: every colour has real chroma (R/G/B not all equal).
+        assert max(c) - min(c) > 0, c
+
+
+def test_blackgold_foreground_carries_the_palette_accent_is_the_highlight():
+    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    assert len(result) == 6
+    assert len(set(result)) == 6, result
+
+    accent_hue = palette._hue_degrees(BLACKGOLD_ACCENT)
+    foreground_hue = palette._hue_degrees(BLACKGOLD_FOREGROUND)
+
+    # Accent and foreground are only ~6 degrees apart in hue, so instead of
+    # a hue-family split, use lightness/verbatim identity: the accent should
+    # appear exactly once (the highlight), and the foreground-derived
+    # majority should dominate the rest.
+    assert result.count(BLACKGOLD_ACCENT) == 1, result
+    assert BLACKGOLD_FOREGROUND in result
+
+    gold_slots = [c for c in result if _hue_family(c, foreground_hue)]
+    assert len(gold_slots) >= 4, (gold_slots, result)
+    for c in result:
+        assert palette._lightness(c) >= palette.MIN_LIGHTNESS, c
+
+
+def test_blackgold_output_still_satisfies_every_required_property():
+    # Property-first, not byte-pinned (see the identical note on the
+    # vivid-blue test below): a gold-led family spread, six mutually
+    # distinct colours, nothing reading as off, and the khaki accent
+    # appearing exactly once as the highlight rather than leading.
+    result = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
+    assert len(result) == 6
+    assert len(set(result)) == 6, result
+    foreground_hue = palette._hue_degrees(BLACKGOLD_FOREGROUND)
+    for c in result:
+        assert palette._lightness(c) >= palette.MIN_LIGHTNESS, c
+        assert max(c) - min(c) > 0, c  # no greys
+    assert result.count(BLACKGOLD_ACCENT) == 1
+    gold_slots = [c for c in result if _hue_family(c, foreground_hue)]
+    assert len(gold_slots) >= 4, (gold_slots, result)
+    for i, a in enumerate(result):
+        for b in result[i + 1:]:
+            assert palette.distance(a, b) >= palette.MIN_DISTANCE, (a, b)
+
+
+# -- a theme where both background and accent are saturated: balance, -------
+# -- don't let either dominate ----------------------------------------------
+
+
+def test_saturated_background_and_saturated_accent_balance():
+    # accent: vivid red (S~0.63). background: vivid blue (S~0.61). No
+    # foreground key at all, so background alone carries the dominant
+    # family — the accent must still be capped to a highlight, not allowed
+    # to dominate just because it's just as saturated as the background.
+    colors = {"accent": "#c0392b", "background": "#1a2a6c"}
+    accent_color = (0xC0, 0x39, 0x2B)
+    result = palette.synthesize(colors, 6, base=accent_color)
+    assert len(result) == 6
+    assert len(set(result)) == 6, result
+
+    accent_hue = palette._hue_degrees(accent_color)
+    bg_hue = palette._hue_degrees((0x1A, 0x2A, 0x6C))
+    accent_slots = [c for c in result if _hue_family(c, accent_hue)]
+    bg_slots = [c for c in result if _hue_family(c, bg_hue)]
+    assert 1 <= len(accent_slots) <= 2, (accent_slots, result)
+    assert len(bg_slots) >= 4, (bg_slots, result)
+    for c in result:
+        assert palette._lightness(c) >= palette.MIN_LIGHTNESS, c
+
+
+# -- an unsaturated background/foreground must not become a hue source -----
+
+
+def test_dominant_seeds_excludes_low_saturation_foreground_and_background():
+    # Both below DOMINANT_SATURATION_THRESHOLD: neither should be picked as
+    # a dominant seed, so this must fall back to the untouched accent-led
+    # behaviour (same shape as the vivid-blue fixture already covers).
+    fg_seed, bg_seed = palette._dominant_seeds(
+        {"foreground": "#dddddd", "background": "#111112"}
+    )
+    assert fg_seed is None
+    assert bg_seed is None
+
+
+def test_dominant_seeds_includes_saturated_background_lifted():
+    fg_seed, bg_seed = palette._dominant_seeds(SUNKISSED_COLORS)
+    assert fg_seed == (0xF0, 0xD9, 0xB5)
+    assert bg_seed is not None
+    assert palette._is_lit(bg_seed)
+    raw_h, _, raw_s = palette._hls((0x2D, 0x20, 0x13))
+    lifted_h, _, lifted_s = palette._hls(bg_seed)
+    assert abs(lifted_h - raw_h) < 0.01
+    assert abs(lifted_s - raw_s) < 0.01
+
+
+def test_vivid_blue_foreground_stays_below_the_dominant_threshold():
+    # This is the existing regression-test shape (accent + near-white
+    # foreground, no background) — confirms the near-white foreground
+    # (S~0.20) does not qualify as a dominant seed, so this theme's
+    # synthesis is untouched by the anchor rebalancing.
+    fg_seed, bg_seed = palette._dominant_seeds(
+        {"accent": "#3298fa", "foreground": "#f5f5f0"}
+    )
+    assert fg_seed is None
+    assert bg_seed is None
+
+
+# -- no cliff at the dominant-seed saturation gate --------------------------
+
+
+def test_no_abrupt_jump_in_background_family_presence_around_the_gate():
+    # Sweep background saturation through a window straddling
+    # DOMINANT_SATURATION_THRESHOLD, foreground/hue/lightness held fixed.
+    # The count of background-family slots in the result must not jump by
+    # more than a couple of slots between adjacent (small) saturation
+    # steps — ruling out an instant 0-to-majority cliff right at the gate.
+    hue, lightness = 220 / 360, 0.30
+    previous_count = None
+    for i in range(30, 46):  # saturation 0.30 .. 0.45, brackets the gate (0.35)
+        s = i / 100
+        r, g, b = colorsys.hls_to_rgb(hue, lightness, s)
+        bg = (round(r * 255), round(g * 255), round(b * 255))
+        colors = {"accent": "#c0392b", "background": "#%02x%02x%02x" % bg}
+        result = palette.synthesize(colors, 6, base=(0xC0, 0x39, 0x2B))
+        bg_hue = palette._hue_degrees(bg)
+        count = len([c for c in result if _hue_family(c, bg_hue)])
+        if previous_count is not None:
+            assert abs(count - previous_count) <= 2, (i, s, count, previous_count)
+        previous_count = count
 
 
 def test_low_saturation_single_anchor_never_uses_pass1_output_as_a_seed():
