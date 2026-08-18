@@ -107,11 +107,15 @@ def _led_gamut_adjust(color: Color) -> Color:
 # not just "approximately", even when a *different*, floor-lifted sibling
 # is what needed the room. Only floor-lifted colours are nudged, and only
 # in lightness (same hue, same floor-lifted saturation) — walking a
-# lightness ladder across [MIN_LIGHTNESS, MAX_LIGHTNESS], nearest-to-
-# original first, the same greedy "first candidate that clears
-# MIN_DISTANCE" strategy `palette.synthesize` itself uses for its own
-# lightness rungs (see lib/palette.py's `_RUNG_COUNT` comment for why 16
-# steps).
+# lightness ladder across [LED_MIN_LIGHTNESS, LED_MAX_LIGHTNESS] (the band
+# that actually survives `_led_gamut_adjust`, not palette.py's own wider
+# pre-gamut [MIN_LIGHTNESS, MAX_LIGHTNESS] one), nearest-to-original first —
+# the same greedy "first candidate that clears MIN_DISTANCE" strategy
+# `palette.synthesize` itself uses for its own lightness rungs, sharing its
+# actual proximity-ordering step via `palette.lightness_ladder_by_proximity`
+# (see lib/palette.py's `_RUNG_COUNT` comment for why 16 steps, and its
+# comment above `_LIGHTNESS_RUNGS` for why the two ladders deliberately
+# don't share a *range*, only the walk).
 _RESPACE_LIGHTNESS_STEPS = 16
 
 
@@ -121,7 +125,7 @@ def _lightness_candidates_by_proximity(seed_lightness: float) -> list[float]:
         + (LED_MAX_LIGHTNESS - LED_MIN_LIGHTNESS) * i / (_RESPACE_LIGHTNESS_STEPS - 1)
         for i in range(_RESPACE_LIGHTNESS_STEPS)
     ]
-    return sorted(steps, key=lambda l: abs(l - seed_lightness))
+    return palette.lightness_ladder_by_proximity(seed_lightness, steps)
 
 
 # Hue is the primary axis this hardware gives us. A 27-degree spread was

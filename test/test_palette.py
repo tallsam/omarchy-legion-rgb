@@ -104,6 +104,34 @@ def test_distance_is_symmetric():
     assert palette.distance(a, b) == palette.distance(b, a)
 
 
+# -- shared "walk a ladder nearest-to-seed first" helper --------------------
+#
+# `palette._rungs_by_proximity` (this module's own [MIN_LIGHTNESS,
+# MAX_LIGHTNESS] tonal ladder) and `render._lightness_candidates_by_proximity`
+# (the post-gamut respacing ladder, over [LED_MIN_LIGHTNESS,
+# LED_MAX_LIGHTNESS]) both walk a fixed set of lightness values
+# nearest-to-seed first. Same strategy, two different ladders — this is the
+# shared primitive both build on.
+
+
+def test_lightness_ladder_by_proximity_orders_nearest_first():
+    ladder = (0.1, 0.3, 0.5, 0.7, 0.9)
+    assert palette.lightness_ladder_by_proximity(0.52, ladder) == [
+        0.5, 0.7, 0.3, 0.9, 0.1,
+    ]
+
+
+def test_lightness_ladder_by_proximity_seed_on_a_rung_puts_it_first():
+    ladder = (0.1, 0.3, 0.5, 0.7, 0.9)
+    assert palette.lightness_ladder_by_proximity(0.5, ladder)[0] == 0.5
+
+
+def test_lightness_ladder_by_proximity_returns_every_rung_exactly_once():
+    ladder = (0.1, 0.3, 0.5, 0.7, 0.9)
+    result = palette.lightness_ladder_by_proximity(0.42, ladder)
+    assert sorted(result) == sorted(ladder)
+
+
 def test_synthesize_is_deterministic():
     a = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)
     b = palette.synthesize(SPARSE_COLORS, 6, base=BLACKGOLD_ACCENT)

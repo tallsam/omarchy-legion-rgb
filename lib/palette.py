@@ -40,6 +40,7 @@ accent-led behaviour below.
 
 import colorsys
 import math
+from collections.abc import Sequence
 
 from . import theme
 
@@ -111,6 +112,15 @@ MIN_SATURATION = 0.35
 # to exactly MIN_SATURATION regardless of how far above it sits, so this
 # reproduces the pre-ramp flat-floor value exactly for any meaningfully
 # chromatic seed — including both Blackgold's and vivid-blue's anchors.
+#
+# This ramp is not superseded by `render._led_gamut_adjust`'s own saturation
+# floor at the point of emission — the two solve different problems.
+# `_led_gamut_adjust` exempts achromatic colours outright (a grey has no hue
+# to preserve, so it's returned untouched — see its docstring); it is this
+# module's own ramp, here, that is the only thing standing between a
+# near-grey seed and an invented hue, both for that untouched greyscale
+# output and, independently, for the pre-gamut MIN_DISTANCE search every
+# seed goes through regardless of how it's later gamut-mapped.
 SATURATION_RAMP_END = 0.10
 
 # Absolute lightness rungs a variant is placed on, evenly spaced across
@@ -154,9 +164,45 @@ _LIGHTNESS_RUNGS = tuple(
     for i in range(_RUNG_COUNT)
 )
 
+# Why this ladder still spans the full [MIN_LIGHTNESS, MAX_LIGHTNESS] range
+# rather than the narrower band `render._led_gamut_adjust` clamps a
+# *chromatic* colour's lightness into ([LED_MIN_LIGHTNESS, LED_MAX_LIGHTNESS]
+# — see lib/render.py's hardware-calibration comment): this module's
+# distinctness search runs *before* that clamp, on two kinds of seed the
+# clamp treats very differently.
+#
+# For an achromatic seed, `_led_gamut_adjust` is a no-op by design (see its
+# docstring) — a grey's own lightness reaches the hardware unclamped, so the
+# full range is the *only* space this search has to separate greys in, and
+# narrowing it directly narrows what a greyscale theme's keyboard can show.
+# For a chromatic seed, the clamp does apply downstream, but
+# `render._adjust_and_respace` already re-derives distinctness a second time
+# inside the actual post-gamut band once every colour is chosen (using its
+# own copy of this same nearest-to-seed walk — see
+# `lightness_ladder_by_proximity` — over the LED band instead of this one).
+# So narrowing *this* ladder to match the LED band wouldn't gain anything for
+# chromatic colours (the real post-gamut distinctness guarantee already
+# lives in render.py), while actively breaking the achromatic case above and
+# reintroducing the low-saturation-anchor distinctness failures the fuzz
+# testing above was run to eliminate.
+
+
 # Saturation offsets layered onto each lightness rung, small enough that
 # "distinct band" still reads as "same colour, different shade" rather than
 # a different colour entirely.
+#
+# The *value* these deltas produce mostly does not survive to hardware for a
+# meaningfully chromatic colour: `render._led_gamut_adjust` pins a chromatic
+# colour's saturation near LED_SATURATION regardless of what this module
+# chose. But the deltas are not dead weight — they still change which
+# *specific lightness rung* the greedy nearest-distinct-candidate search in
+# `synthesize`/`_synthesize_dominant` lands on (a candidate's pre-gamut
+# distance from already-chosen colours depends on its saturation too, not
+# just its lightness), and a different rung is a different final lightness
+# after the post-gamut clamp — confirmed directly: collapsing this to a
+# single flat value changes Blackgold's and the vivid-blue fixture's actual
+# pinned end-to-end output. So this remains a real input to candidate
+# *selection*, even though its own output value is usually overwritten.
 _SATURATION_DELTAS = (0.0, -0.08, 0.08, -0.16, 0.16, -0.24)
 
 # Last-resort hue nudges, in degrees — "tens of degrees at most, staying in
@@ -305,17 +351,27 @@ def _is_lit(color: Color) -> bool:
     return _lightness(color) >= MIN_LIGHTNESS
 
 
-def _rungs_by_proximity(seed_lightness: float) -> list[int]:
-    """Rung indices ordered nearest-to-seed first.
+def lightness_ladder_by_proximity(seed_lightness: float, rungs: Sequence[float]) -> list[float]:
+    """`rungs`, ordered nearest-to-`seed_lightness` first.
 
-    So the first tonal variants tried are the smallest step away from the
-    seed's own lightness, walking further out only as more are needed —
-    "recognisably the theme, with visible variation" rather than jumping
-    straight to the extremes.
+    The shared "walk a fixed lightness ladder nearest-to-seed first"
+    strategy: try the smallest step away from the seed's own lightness
+    first, walking further out only as more distinct candidates are
+    needed — "recognisably the theme, with visible variation" rather than
+    jumping straight to the extremes. Used both for this module's own
+    [MIN_LIGHTNESS, MAX_LIGHTNESS] tonal ladder (`_rungs_by_proximity`
+    below) and for `render._lightness_candidates_by_proximity`'s
+    post-gamut respacing ladder over the LED-reachable band — same
+    strategy, two different ladders, so the walk itself lives in one
+    place.
     """
-    return sorted(
-        range(_RUNG_COUNT), key=lambda i: abs(_LIGHTNESS_RUNGS[i] - seed_lightness)
-    )
+    return sorted(rungs, key=lambda l: abs(l - seed_lightness))
+
+
+def _rungs_by_proximity(seed_lightness: float) -> list[float]:
+    """Lightness rungs (not indices) ordered nearest-to-seed first — see
+    `lightness_ladder_by_proximity`."""
+    return lightness_ladder_by_proximity(seed_lightness, _LIGHTNESS_RUNGS)
 
 
 def _saturation_floor(seed_saturation: float) -> float:
@@ -353,7 +409,7 @@ def _variant(seed: Color, lightness: float, sat_step: int, hue_nudge_degrees: fl
     return (round(r2 * 255), round(g2 * 255), round(b2 * 255))
 
 
-def _tonal_variant(seed: Color, rung_index: int, sat_step: int) -> Color:
+def _tonal_variant(seed: Color, lightness: float, sat_step: int) -> Color:
     """A same-hue variant of `seed` on a fixed lightness rung.
 
     For a seed at exactly S=0, this reduces to an exact grey regardless of
@@ -363,13 +419,13 @@ def _tonal_variant(seed: Color, rung_index: int, sat_step: int) -> Color:
     since the resulting saturation is exactly 0 too, and
     `colorsys.hls_to_rgb` ignores hue entirely at S=0.
     """
-    return _variant(seed, _LIGHTNESS_RUNGS[rung_index], sat_step)
+    return _variant(seed, lightness, sat_step)
 
 
-def _hue_nudged_variant(seed: Color, rung_index: int, sat_step: int, nudge_index: int) -> Color:
+def _hue_nudged_variant(seed: Color, lightness: float, sat_step: int, nudge_index: int) -> Color:
     """Last-resort: a `_tonal_variant` with a small additional hue nudge."""
     nudge = _HUE_NUDGE_DEGREES[nudge_index % len(_HUE_NUDGE_DEGREES)]
-    return _variant(seed, _LIGHTNESS_RUNGS[rung_index], sat_step, hue_nudge_degrees=nudge)
+    return _variant(seed, lightness, sat_step, hue_nudge_degrees=nudge)
 
 
 def _named_colors(colors: dict) -> list[Color]:
@@ -563,10 +619,10 @@ def _synthesize_dominant(
     # seeds' full ladders still couldn't fill `count` (not the common case
     # at count=6, where 16 rungs per seed is ample).
     if len(result) < count and accent_slots_used < ACCENT_HIGHLIGHT_MAX_SLOTS:
-        for sat_step, rung_index in enumerate(_rungs_by_proximity(_lightness(base))):
+        for sat_step, lightness in enumerate(_rungs_by_proximity(_lightness(base))):
             if len(result) >= count or accent_slots_used >= ACCENT_HIGHLIGHT_MAX_SLOTS:
                 break
-            if try_add(_tonal_variant(base, rung_index, sat_step)):
+            if try_add(_tonal_variant(base, lightness, sat_step)):
                 accent_slots_used += 1
 
     # Last resort: small hue nudges across whatever dominant seeds exist,
@@ -575,10 +631,10 @@ def _synthesize_dominant(
         seeds = [s for s in (fg_seed, bg_seed) if s is not None] or [base]
         for nudge_index in range(len(_HUE_NUDGE_DEGREES)):
             for seed in seeds:
-                for sat_step, rung_index in enumerate(_rungs_by_proximity(_lightness(seed))):
+                for sat_step, lightness in enumerate(_rungs_by_proximity(_lightness(seed))):
                     if len(result) >= count:
                         break
-                    try_add(_hue_nudged_variant(seed, rung_index, sat_step, nudge_index))
+                    try_add(_hue_nudged_variant(seed, lightness, sat_step, nudge_index))
                 if len(result) >= count:
                     break
             if len(result) >= count:
@@ -657,10 +713,10 @@ def synthesize(colors: dict, count: int, base: Color) -> list[Color]:
     # ladder — see _RUNG_COUNT above for why that matters.
     for seed in seeds:
         seed_l = _lightness(seed)
-        for sat_step, rung_index in enumerate(_rungs_by_proximity(seed_l)):
+        for sat_step, lightness in enumerate(_rungs_by_proximity(seed_l)):
             if len(result) >= count:
                 break
-            candidate = _tonal_variant(seed, rung_index, sat_step)
+            candidate = _tonal_variant(seed, lightness, sat_step)
             if _is_lit(candidate) and _is_distinct(candidate, result):
                 result.append(candidate)
         if len(result) >= count:
@@ -672,10 +728,10 @@ def synthesize(colors: dict, count: int, base: Color) -> list[Color]:
         for nudge_index in range(len(_HUE_NUDGE_DEGREES)):
             for seed in seeds:
                 seed_l = _lightness(seed)
-                for sat_step, rung_index in enumerate(_rungs_by_proximity(seed_l)):
+                for sat_step, lightness in enumerate(_rungs_by_proximity(seed_l)):
                     if len(result) >= count:
                         break
-                    candidate = _hue_nudged_variant(seed, rung_index, sat_step, nudge_index)
+                    candidate = _hue_nudged_variant(seed, lightness, sat_step, nudge_index)
                     if _is_lit(candidate) and _is_distinct(candidate, result):
                         result.append(candidate)
                 if len(result) >= count:
