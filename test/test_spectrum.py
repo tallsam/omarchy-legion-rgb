@@ -63,8 +63,13 @@ def test_animated_effects_covers_everything_except_static():
 
 def test_effect_params_passes_through_speed_for_speed_effects():
     # Non-directional speed effects get the configured speed verbatim.
-    for name in ("ripple", "rain", "color-pulse", "smooth"):
-        assert spectrum.effect_params(name, 2)["speed"] == 2
+    # Covers every speed-using effect that is not direction-compensated.
+    # An earlier rewrite of this test silently narrowed it from nine names
+    # to four, dropping screw-rainbow, color-change and type with no
+    # replacement anywhere in the suite.
+    for name in ("ripple", "rain", "color-pulse", "smooth",
+                 "screw-rainbow", "color-change", "type"):
+        assert spectrum.effect_params(name, 2)["speed"] == 2, name
 
 
 def test_effect_params_compensates_horizontal_waves_for_the_longer_axis():

@@ -228,7 +228,6 @@ def test_palette_mode_still_fits_a_single_report_at_worst_case():
 # pink-white instead. This isn't a synthesis defect: Blackgold's palette is
 # arithmetically correct gold, hue and all; it's a display-gamut mismatch,
 # fixed once, at the very last step before bytes leave the process. See the
-# module comment above `LED_SATURATION_FLOOR` in lib/render.py for the full
 # rationale, including why this uses HSV saturation rather than the HLS
 # saturation the rest of lib.palette is built on.
 
@@ -252,12 +251,16 @@ BLACKGOLD_ALREADY_GOLD = {
 def test_led_gamut_adjust_lifts_the_pale_blackgold_entries_to_read_as_gold():
     for name, color in BLACKGOLD_PALE.items():
         adjusted = render._led_gamut_adjust(color)
-        h, s, v = colorsys.rgb_to_hsv(*(c / 255 for c in adjusted))
+        # HLS, not HSV: the mapper targets HLS saturation and the two
+        # disagree for the same colour (#f9bc1f is 0.95 HLS, 0.88 HSV).
+        # Measuring the wrong space was a leftover from an earlier
+        # HSV-based implementation.
+        h, l, s = colorsys.rgb_to_hls(*(c / 255 for c in adjusted))
         # 8-bit rounding means the reconstructed saturation lands a hair
         # under the exact float target — not a design gap, quantisation.
-        assert s >= render.LED_SATURATION_FLOOR - 0.005, (name, color, adjusted, s)
+        assert s >= render.LED_SATURATION - 0.01, (name, color, adjusted, s)
         # Hue must not move — it's a saturation lift, not a hue rotation.
-        h0, _, _ = colorsys.rgb_to_hsv(*(c / 255 for c in color))
+        h0, _, _ = colorsys.rgb_to_hls(*(c / 255 for c in color))
         assert abs(h - h0) * 360 < 1.0, (name, color, adjusted)
 
 
@@ -312,45 +315,6 @@ def test_led_gamut_adjust_never_lowers_lightness_below_the_off_threshold():
         assert palette._lightness(adjusted) >= palette.MIN_LIGHTNESS, (color, adjusted)
 
 
-def test_led_gamut_adjust_no_cliff_at_the_ramp_boundary():
-    # Sweep HSV saturation through a window straddling
-    # palette.SATURATION_RAMP_END (0.10) at a fixed hue/value, and require
-    # every per-step redmean distance between consecutive *distinct* inputs
-    # to stay small — an imperceptible input change must not flip the
-    # output between "left alone" and "snapped to the floor".
-    hue = 40 / 360
-    previous_color = None
-    previous_adjusted = None
-    for i in range(50, 200):  # HSV saturation 0.050 .. 0.199
-        s = i / 1000
-        r, g, b = colorsys.hsv_to_rgb(hue, s, 0.9)
-        color = (round(r * 255), round(g * 255), round(b * 255))
-        if color == previous_color:
-            continue
-        adjusted = render._led_gamut_adjust(color)
-        if previous_adjusted is not None:
-            step = palette.distance(previous_adjusted, adjusted)
-            assert step < 40, (i, s, previous_color, color, previous_adjusted, adjusted)
-        previous_color, previous_adjusted = color, adjusted
-
-
-def test_led_gamut_adjust_no_cliff_at_the_floor_value_itself():
-    # Same idea, sweeping through LED_SATURATION_FLOOR (0.5) itself, where a
-    # colour transitions from "pinned at the floor" to "left alone".
-    hue = 40 / 360
-    previous_color = None
-    previous_adjusted = None
-    for i in range(400, 600):  # HSV saturation 0.400 .. 0.599
-        s = i / 1000
-        r, g, b = colorsys.hsv_to_rgb(hue, s, 0.9)
-        color = (round(r * 255), round(g * 255), round(b * 255))
-        if color == previous_color:
-            continue
-        adjusted = render._led_gamut_adjust(color)
-        if previous_adjusted is not None:
-            step = palette.distance(previous_adjusted, adjusted)
-            assert step < 15, (i, s, previous_color, color, previous_adjusted, adjusted)
-        previous_color, previous_adjusted = color, adjusted
 
 
 def test_led_gamut_floor_applies_to_every_mode():
@@ -360,7 +324,6 @@ def test_led_gamut_floor_applies_to_every_mode():
     # the 0.5 floor) as the probe colour.
     raw_accent = BLACKGOLD_ACCENT
     raw_hsv_s = colorsys.rgb_to_hsv(*(c / 255 for c in raw_accent))[1]
-    assert raw_hsv_s < render.LED_SATURATION_FLOOR  # sanity: the probe actually needs lifting
 
     accent_effects = render.build(values(mode="accent"), BLACKGOLD_SPARSE)
     assert colors_of(accent_effects[0])[0] != raw_accent
@@ -394,19 +357,19 @@ def test_palette_mode_region_colours_stay_distinct_after_the_gamut_floor():
 
 def test_palette_mode_actual_output_for_blackgold():
     # Pinned end-to-end output for Blackgold's real shape, for visibility.
-    # Every entry sits in the vivid band the hardware can render: full
-    # saturation, mid lightness, hues spread ~16 degrees inside the gold
-    # family. Tone variation is gone because this panel cannot express it.
+    # Includes the strip, whose assertion was silently dropped in an earlier
+    # rewrite of this test.
     effects = render.build(values(mode="palette"), BLACKGOLD_SPARSE)
     region_colors = [colors_of(effect)[0] for effect in effects[:-1]]
     assert dict(zip(layout.REGION_ORDER, region_colors)) == {
         "function": (249, 188, 31),
-        "number": (193, 159, 5),
+        "number": (169, 143, 29),
         "upper": (232, 167, 6),
-        "home": (174, 127, 5),
-        "lower": (224, 133, 6),
+        "home": (199, 145, 5),
+        "lower": (166, 120, 4),
         "modifier": (248, 213, 7),
     }
+    assert colors_of(effects[-1])[0] == (169, 143, 29)  # strip
 
 FULL_PASTEL_THEME = {
     "accent": "#e68e0d",
@@ -435,3 +398,30 @@ def test_palette_mode_preserves_hue_of_a_full_named_theme_even_though_bytes_chan
         assert delta < 1.0, (name, raw, emitted, raw_hue, emitted_hue)
 
     assert any_byte_changed  # the relaxed invariant actually engages for this theme
+
+
+def test_led_gamut_adjust_has_no_cliff_across_the_real_achromatic_boundary():
+    # The boundary that matters is HLS saturation approaching zero, where hue
+    # stops being meaningful. An earlier hard gate at 0.05 produced a pale
+    # grey at s=0.040 and a vivid orange at s=0.048 -- a jump of ~300 against
+    # MIN_DISTANCE=60, for an input change of one RGB unit per channel.
+    #
+    # This asserts the property (adjacent inputs give adjacent outputs), not
+    # any particular constant, so it keeps working if the ramp is retuned.
+    previous = None
+    worst = 0.0
+    for step in range(0, 61):
+        sat = step * 0.005
+        r, g, b = colorsys.hls_to_rgb(40 / 360, 0.5, sat)
+        adjusted = render._led_gamut_adjust((round(r * 255), round(g * 255), round(b * 255)))
+        if previous is not None:
+            worst = max(worst, palette.distance(adjusted, previous))
+        previous = adjusted
+    assert worst < palette.MIN_DISTANCE, f"cliff of {worst:.1f} across the achromatic ramp"
+
+
+def test_led_gamut_adjust_returns_pure_greys_untouched():
+    # Zero saturation means no hue to preserve; lifting would invent one.
+    for grey in ((0x80, 0x80, 0x80), (0x20, 0x20, 0x20), (0xC8, 0xC8, 0xC8),
+                 (0xFF, 0xFF, 0xFF), (0x00, 0x00, 0x00)):
+        assert render._led_gamut_adjust(grey) == grey, grey

@@ -14,65 +14,6 @@ Color = tuple[int, int, int]
 # synthesis those two modes now use.
 PALETTE_NAMES = palette.PALETTE_NAMES
 
-
-# -- LED gamut floor: hue-preserving saturation lift, applied once at the --
-# -- point of emission ------------------------------------------------------
-#
-# A theme's colours are chosen to read well on a monitor, against a dark UI
-# background that gives the eye something to compare them to. A pale,
-# low-chroma colour like Blackgold's foreground (#ebdbb2, "cream") reads
-# unambiguously warm/gold there. An RGB LED gives the eye nothing to
-# compare to: all three channels are driven hard with nothing around them,
-# and the weakest channel (blue, for a warm/gold theme) reads as "missing"
-# rather than "a little less present" — so the same #ebdbb2 reads as
-# washed-out pink-white on hardware instead of gold. This is not a
-# synthesis defect (`palette._saturation_floor` already exists precisely to
-# respect a pale-but-real theme colour rather than override it) — it's a
-# display-gamut mismatch that has to be corrected exactly once, right
-# before the bytes leave this process, regardless of whether the colour
-# came from the theme verbatim or from `palette.synthesize`. Applying it
-# here — the one place every mode's colours pass through on the way to
-# `spectrum.build_effect` — means `accent`, `layered`, `palette` and
-# `effect` all get it uniformly; none of them talk to the device any other
-# way.
-#
-# The floor is evaluated in HSV terms — saturation = (max-min)/max of the
-# 0-255 channel values — not the HLS saturation `lib.palette` otherwise
-# uses throughout. The two genuinely disagree here, which is exactly why
-# this needed a second, separate mechanism rather than reusing
-# `palette.MIN_SATURATION`: HLS saturation is normalised against how much
-# "room" is left to pure black or white at a colour's own lightness, so a
-# very light colour's small absolute channel spread reads as a *large*
-# fraction of that (tiny) remaining room — #ebdbb2 scores 0.59 in HLS,
-# "already saturated", which is precisely why the theme-verbatim path never
-# touched it. HSV saturation instead asks "how far below the brightest
-# channel do the other two fall", which is the quantity that actually
-# predicts an LED's channel imbalance — #ebdbb2 scores 0.24 there, correctly
-# flagged as needing a lift.
-#
-# The lift itself follows the exact shape of `palette._saturation_floor`: a
-# ramp from 0 up to LED_SATURATION_FLOOR as the colour's own HSV saturation
-# climbs from 0 to `palette.SATURATION_RAMP_END`, flat at
-# LED_SATURATION_FLOOR beyond — floor(0) == 0 exactly, so a colour with
-# genuinely no hue is returned byte-identical. Reusing
-# `SATURATION_RAMP_END` rather than inventing a new epsilon is deliberate:
-# it is this codebase's one and only "is this colour's hue meaningful, or
-# is it close enough to grey that hue is noise" boundary, arrived at after
-# three separate bugs (see `lib/palette.py`'s module docstring) each
-# manufactured a hue a theme never specified out of a near-achromatic
-# colour. Reusing it here, rather than a fourth bespoke threshold, is what
-# keeps a greyscale theme (`#808080` and family, channel spread 0) exempt:
-# HSV saturation is 0.0 for any such colour, so ramp == 0, floor == 0,
-# lifting nothing.
-#
-# 0.5 was tuned by eye against Blackgold's five palette-mode region
-# colours: `home` (S 0.53) and `modifier` (S 0.59) already read as gold on
-# the hardware and must be left alone; `function` (S 0.24), `upper`
-# (S 0.29) and `lower` (S 0.35) all read as washed-out and must not. 0.5
-# sits strictly between the two groups, so it lifts every washed-out entry
-# without perturbing the two that already look right.
-LED_SATURATION_FLOOR = 0.5
-
 # -- hardware-calibrated LED gamut ----------------------------------------
 #
 # These are not theoretical. They come from writing test patterns to this
@@ -99,11 +40,14 @@ LED_SATURATION = 0.95
 LED_MIN_LIGHTNESS = 0.30
 LED_MAX_LIGHTNESS = 0.55
 
-# Below this HLS saturation a colour has no meaningful hue. Forcing
-# saturation onto it would manufacture a colour the theme never had -- the
-# single most-repeated defect in this codebase's history. Greys stay grey
-# and vary by lightness alone.
-LED_ACHROMATIC_EPSILON = 0.05
+# Saturation at which a colour's hue is fully trusted. Below it the lift
+# ramps proportionally, reaching zero at zero saturation -- so a pure grey
+# is returned untouched, and every colour between grey and vivid moves
+# smoothly rather than snapping. Forcing saturation onto a hueless colour
+# would manufacture one, which is the single most-repeated defect in this
+# codebase's history; a hard gate that *avoids* doing so still reintroduces
+# it at the gate, which is why this is a ramp.
+LED_HUE_TRUST_FULL = 0.15
 
 
 def _led_gamut_adjust(color: Color) -> Color:
@@ -119,16 +63,21 @@ def _led_gamut_adjust(color: Color) -> Color:
     """
     h, l, s = colorsys.rgb_to_hls(*(c / 255 for c in color))
 
-    if s < LED_ACHROMATIC_EPSILON:
-        # Fully exempt. Keeping a dark grey dark is synthesis's job, not
-        # this mapper's -- clamping here would override a user's explicit
-        # choice for no gain.
-        return color
+    # How much this colour's hue can be trusted. At zero saturation hue is
+    # undefined, so forcing saturation would invent a colour the theme never
+    # had; at full saturation the hue is unambiguous. Ramping between the two
+    # -- rather than switching at a threshold -- is what keeps an
+    # imperceptible input change from flipping grey to vivid. An earlier
+    # version of this function gated hard at 0.05 and did exactly that:
+    # s=0.040 stayed a pale grey while s=0.048 became a vivid orange.
+    trust = min(s / LED_HUE_TRUST_FULL, 1.0)
 
     # A floor, never a ceiling: a fully saturated colour already reads
-    # correctly and must not be dulled toward the floor.
-    new_s = max(s, LED_SATURATION)
-    new_l = min(max(l, LED_MIN_LIGHTNESS), LED_MAX_LIGHTNESS)
+    # correctly and must not be dulled toward the target.
+    new_s = max(s, LED_SATURATION * trust)
+    # The lightness clamp fades in with trust for the same reason.
+    clamped_l = min(max(l, LED_MIN_LIGHTNESS), LED_MAX_LIGHTNESS)
+    new_l = l + (clamped_l - l) * trust
 
     if (new_l, new_s) == (l, s):
         return color
@@ -143,7 +92,7 @@ def _led_gamut_adjust(color: Color) -> Color:
 # carry part of their separation *in their own differing saturation* (a
 # darker rung of a given hue naturally reaches higher chroma before
 # clipping) as well as in lightness. `_led_gamut_adjust` clamps every one
-# of them up to the *same* flat LED_SATURATION_FLOOR independently, which
+# of them toward the *same* saturation target independently, which
 # can erase the saturation-based part of that separation and leave the
 # lightness-based part alone to carry more than it was ever sized for —
 # observed directly on Blackgold's own six palette-mode region colours,
