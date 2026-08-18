@@ -3,7 +3,7 @@ import os
 from contextlib import contextmanager
 
 import pytest
-from lib import cli, config, layout, spectrum
+from lib import cli, config, layout, spectrum, render
 from conftest import FakeIo
 
 THEME = '''mode = "dark"
@@ -128,13 +128,13 @@ def test_apply_prefers_keyboard_rgb_over_the_theme_accent(home, recorder):
     # Default mode is "accent" — a single static effect painted with
     # base_color, so its one colour directly reflects the precedence.
     cli.main(["apply"], home=home, device_factory=factory)
-    assert _first_effect_color(io) == (0x12, 0x34, 0x56)
+    assert _first_effect_color(io) == render._led_gamut_adjust((0x12, 0x34, 0x56))
 
 
 def test_apply_falls_back_to_accent_when_keyboard_rgb_is_absent(home, recorder):
     io, factory = recorder
     cli.main(["apply"], home=home, device_factory=factory)
-    assert _first_effect_color(io) == (0xE6, 0x8E, 0x0D)
+    assert _first_effect_color(io) == render._led_gamut_adjust((0xE6, 0x8E, 0x0D))
 
 
 def test_apply_override_still_beats_keyboard_rgb(home, recorder):
@@ -151,7 +151,7 @@ def test_apply_degrades_gracefully_when_keyboard_rgb_is_malformed(home, recorder
     kb_path = home / ".local/state/omarchy/current/theme/keyboard.rgb"
     kb_path.write_text("not-a-colour")
     assert cli.main(["apply"], home=home, device_factory=factory) == 0
-    assert _first_effect_color(io) == (0xE6, 0x8E, 0x0D)
+    assert _first_effect_color(io) == render._led_gamut_adjust((0xE6, 0x8E, 0x0D))
 
 
 def test_color_subcommand_sets_and_clears_the_override(home, recorder):

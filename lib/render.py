@@ -73,40 +73,67 @@ PALETTE_NAMES = palette.PALETTE_NAMES
 # without perturbing the two that already look right.
 LED_SATURATION_FLOOR = 0.5
 
+# -- hardware-calibrated LED gamut ----------------------------------------
+#
+# These are not theoretical. They come from writing test patterns to this
+# keyboard and asking the user what they saw:
+#
+#   #ffaa00  hue 40  L 0.50  S 1.00  -> "gold"                (correct)
+#   #d99f2b  hue 40  L 0.51  S 0.70  -> not gold
+#   #f3cd91  hue 37  L 0.76  S 0.80  -> "pink"
+#   #8f663d  hue 30  L 0.40  S 0.40  -> "pink"
+#   #b27700  hue 40  L 0.35  S 1.00  -> "less bright orange"  (correct)
+#
+# Two rules fall out. Saturation must be near maximum: below roughly 0.8 a
+# colour washes out and reads pink whatever its hue. And lightness must stay
+# mid-range: above ~0.6 all three channels are driven hard and the result
+# reads as white or pink. Lightness *is* a usable variation axis, but only
+# at full saturation.
+#
+# The consequence, stated plainly because it is a real limitation rather
+# than a bug: this plugin preserves a theme's hues but not its tone. Muted,
+# pastel and brown tones are not renderable here -- brown is a dark
+# desaturated orange that only reads as brown against a bright surround,
+# which a keyboard does not have.
+LED_SATURATION = 0.95
+LED_MIN_LIGHTNESS = 0.30
+LED_MAX_LIGHTNESS = 0.55
+
+# Below this HLS saturation a colour has no meaningful hue. Forcing
+# saturation onto it would manufacture a colour the theme never had -- the
+# single most-repeated defect in this codebase's history. Greys stay grey
+# and vary by lightness alone.
+LED_ACHROMATIC_EPSILON = 0.05
+
 
 def _led_gamut_adjust(color: Color) -> Color:
-    """Lift `color`'s HSV saturation toward LED_SATURATION_FLOOR, preserving
-    hue, so it reads as its intended colour rather than washed-out
-    pink-white on LED hardware. See the module comment above for why HSV
-    rather than HLS, why the floor is a ramp rather than a flat cutoff, and
-    how 0.5 was chosen. A colour already at or above the floor (or with no
-    real hue at all) is returned unchanged.
+    """Map `color` into the band this hardware can actually render.
 
-    Boosting saturation at a fixed HSV *value* can quietly lower the
-    colour's HLS *lightness* below `palette.MIN_LIGHTNESS` — the same "does
-    this read as a lit LED at all" gate used everywhere else in this
-    codebase — since widening the gap between the brightest and dimmest
-    channel pulls the mean down even while the brightest channel stays
-    fixed. When the lift would do that, value is raised just enough to
-    hold lightness at MIN_LIGHTNESS exactly (never lowered — this only
-    rescues a colour the lift itself would have dimmed; it never
-    brightens one that was already dim on its own).
+    Hue is preserved exactly. Saturation is pinned near maximum and
+    lightness clamped into the readable range -- see the calibration table
+    above for why those two constraints, and why they are constraints
+    rather than preferences.
+
+    Achromatic colours are exempt: a grey has no hue to preserve, so it
+    keeps its own saturation (zero) and only has its lightness clamped.
     """
-    r, g, b = (c / 255 for c in color)
-    h, s, v = colorsys.rgb_to_hsv(r, g, b)
-    ramp = min(s / palette.SATURATION_RAMP_END, 1.0)
-    new_s = max(s, ramp * LED_SATURATION_FLOOR)
-    new_v = v
-    if new_s != s:
-        # HLS lightness = v * (1 - new_s / 2); solve for the v that holds
-        # it at MIN_LIGHTNESS exactly, and never go below the colour's own
-        # (possibly higher) value.
-        min_v_for_lit = palette.MIN_LIGHTNESS * 2 / (2 - new_s)
-        new_v = max(v, min(min_v_for_lit, 1.0))
-    if new_s == s and new_v == v:
+    h, l, s = colorsys.rgb_to_hls(*(c / 255 for c in color))
+
+    if s < LED_ACHROMATIC_EPSILON:
+        # Fully exempt. Keeping a dark grey dark is synthesis's job, not
+        # this mapper's -- clamping here would override a user's explicit
+        # choice for no gain.
         return color
-    r2, g2, b2 = colorsys.hsv_to_rgb(h, new_s, new_v)
-    return (round(r2 * 255), round(g2 * 255), round(b2 * 255))
+
+    # A floor, never a ceiling: a fully saturated colour already reads
+    # correctly and must not be dulled toward the floor.
+    new_s = max(s, LED_SATURATION)
+    new_l = min(max(l, LED_MIN_LIGHTNESS), LED_MAX_LIGHTNESS)
+
+    if (new_l, new_s) == (l, s):
+        return color
+    r, g, b = colorsys.hls_to_rgb(h, new_l, new_s)
+    return (round(r * 255), round(g * 255), round(b * 255))
 
 
 # -- keeping a whole list of gamut-adjusted colours mutually distinct ------
@@ -141,11 +168,18 @@ _RESPACE_LIGHTNESS_STEPS = 16
 
 def _lightness_candidates_by_proximity(seed_lightness: float) -> list[float]:
     steps = [
-        palette.MIN_LIGHTNESS
-        + (palette.MAX_LIGHTNESS - palette.MIN_LIGHTNESS) * i / (_RESPACE_LIGHTNESS_STEPS - 1)
+        LED_MIN_LIGHTNESS
+        + (LED_MAX_LIGHTNESS - LED_MIN_LIGHTNESS) * i / (_RESPACE_LIGHTNESS_STEPS - 1)
         for i in range(_RESPACE_LIGHTNESS_STEPS)
     ]
     return sorted(steps, key=lambda l: abs(l - seed_lightness))
+
+
+# Hue is the primary axis this hardware gives us. A 27-degree spread was
+# confirmed by eye to read as three distinct but same-family colours
+# (orange / gold / yellow), so respacing stays well inside that: far enough
+# to separate two colours, never far enough to leave the family.
+_RESPACE_HUE_NUDGES = (0.0, 8.0, -8.0, 14.0, -14.0, 20.0, -20.0)
 
 
 def _adjust_and_respace(raw_colors: Sequence[Color]) -> list[Color]:
@@ -166,11 +200,17 @@ def _adjust_and_respace(raw_colors: Sequence[Color]) -> list[Color]:
             continue
         h, l, s = colorsys.rgb_to_hls(*(c / 255 for c in color))
         best = color
-        for trial_l in _lightness_candidates_by_proximity(l):
-            r, g, b = colorsys.hls_to_rgb(h, trial_l, s)
-            candidate = (round(r * 255), round(g * 255), round(b * 255))
-            if all(palette.distance(candidate, c) >= palette.MIN_DISTANCE for c in others):
-                best = candidate
+        found = False
+        for nudge in _RESPACE_HUE_NUDGES:
+            trial_h = ((h * 360 + nudge) % 360) / 360.0
+            for trial_l in _lightness_candidates_by_proximity(l):
+                r, g, b = colorsys.hls_to_rgb(trial_h, trial_l, s)
+                candidate = (round(r * 255), round(g * 255), round(b * 255))
+                if all(palette.distance(candidate, c) >= palette.MIN_DISTANCE for c in others):
+                    best = candidate
+                    found = True
+                    break
+            if found:
                 break
         finalized[i] = best
 

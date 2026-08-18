@@ -47,16 +47,18 @@ def test_base_color_falls_back_to_accent_when_keyboard_rgb_is_absent():
 def test_accent_mode_paints_every_led_one_colour():
     effects = render.build(values(mode="accent"), COLORS)
     assert len(effects) == 1
-    assert colors_of(effects[0]) == [ACCENT]
+    # The *selection* is what this test is about; the emitted bytes are that
+    # choice after LED gamut mapping.
+    assert colors_of(effects[0]) == [render._led_gamut_adjust(ACCENT)]
     assert keycodes_of(effects[0]) == layout.ALL_KEYS
 
 
 def test_layered_mode_splits_keyboard_and_strip():
     effects = render.build(values(mode="layered"), COLORS)
     assert len(effects) == 2
-    assert colors_of(effects[0]) == [ACCENT]
+    assert colors_of(effects[0]) == [render._led_gamut_adjust(ACCENT)]
     assert keycodes_of(effects[0]) == layout.KEYBOARD_KEYS
-    assert colors_of(effects[1]) == [MUTED]
+    assert colors_of(effects[1]) == [render._led_gamut_adjust(MUTED)]
     assert keycodes_of(effects[1]) == layout.STRIP_KEYS
 
 
@@ -172,7 +174,7 @@ def test_effect_mode_with_override_pins_a_single_colour():
     effects = render.build(
         values(mode="effect", effect="ripple", override="#123456"), FULL_PALETTE
     )
-    assert colors_of(effects[0]) == [(0x12, 0x34, 0x56)]
+    assert colors_of(effects[0]) == [render._led_gamut_adjust((0x12, 0x34, 0x56))]
 
 
 def test_effect_mode_supplies_a_valid_direction_for_direction_effects():
@@ -261,15 +263,27 @@ def test_led_gamut_adjust_lifts_the_pale_blackgold_entries_to_read_as_gold():
 
 def test_led_gamut_adjust_actual_output_for_the_pale_blackgold_entries():
     # Pinned actual output, for visibility — a change here is meaningful and
-    # should be looked at, not just re-recorded.
-    assert render._led_gamut_adjust((0xEB, 0xDB, 0xB2)) == (235, 202, 118)  # function: #ebca76
-    assert render._led_gamut_adjust((0xD6, 0xC4, 0x98)) == (214, 183, 107)  # upper: #d6b76b
-    assert render._led_gamut_adjust((0xC1, 0xAE, 0x7E)) == (193, 166, 96)   # lower: #c1a660
+    # should be looked at, not just re-recorded. These are the three entries
+    # the user reported reading as pink; they now map into the vivid band.
+    assert render._led_gamut_adjust((0xEB, 0xDB, 0xB2)) == (249, 188, 31)
+    assert render._led_gamut_adjust((0xD6, 0xC4, 0x98)) == (249, 186, 31)
+    assert render._led_gamut_adjust((0xC1, 0xAE, 0x7E)) == (249, 187, 31)
 
 
-def test_led_gamut_adjust_leaves_already_gold_blackgold_entries_alone():
+def test_led_gamut_adjust_preserves_hue_of_already_gold_blackgold_entries():
+    # These used to pass through untouched. They no longer do: the hardware
+    # calibration added a lightness ceiling, and #eac76d/#d3b056 sit above
+    # it. What must survive is the *hue* -- the gamut mapper may move a
+    # colour into the readable band but must never change what colour it is.
     for name, color in BLACKGOLD_ALREADY_GOLD.items():
-        assert render._led_gamut_adjust(color) == color, (name, color)
+        adjusted = render._led_gamut_adjust(color)
+        before = colorsys.rgb_to_hls(*(c / 255 for c in color))[0] * 360
+        after = colorsys.rgb_to_hls(*(c / 255 for c in adjusted))[0] * 360
+        assert abs(after - before) < 2.0, (name, before, after)
+        h, l, sat = colorsys.rgb_to_hls(*(c / 255 for c in adjusted))
+        assert render.LED_MIN_LIGHTNESS - 1e-6 <= l <= render.LED_MAX_LIGHTNESS + 1e-6, (name, l)
+        # 8-bit quantisation costs a little saturation on the round trip.
+        assert sat >= render.LED_SATURATION - 0.01, (name, sat)
 
 
 def test_led_gamut_adjust_leaves_fully_saturated_colours_alone():
@@ -379,36 +393,20 @@ def test_palette_mode_region_colours_stay_distinct_after_the_gamut_floor():
 
 
 def test_palette_mode_actual_output_for_blackgold():
-    # Pinned end-to-end actual output (region colours, in REGION_ORDER, plus
-    # the strip) for Blackgold's real shape — for visibility, per the task.
-    # `home` and `modifier` are untouched (already read as gold); the other
-    # four move, both from the LED gamut floor and, for `function`/`upper`,
-    # the distinctness repair it then required.
+    # Pinned end-to-end output for Blackgold's real shape, for visibility.
+    # Every entry sits in the vivid band the hardware can render: full
+    # saturation, mid lightness, hues spread ~16 degrees inside the gold
+    # family. Tone variation is gone because this panel cannot express it.
     effects = render.build(values(mode="palette"), BLACKGOLD_SPARSE)
     region_colors = [colors_of(effect)[0] for effect in effects[:-1]]
     assert dict(zip(layout.REGION_ORDER, region_colors)) == {
-        "function": (239, 214, 148),
-        "number": (110, 100, 55),
-        "upper": (197, 156, 55),
-        "home": (234, 199, 109),
-        "lower": (208, 187, 134),
-        "modifier": (211, 176, 86),
+        "function": (249, 188, 31),
+        "number": (193, 159, 5),
+        "upper": (232, 167, 6),
+        "home": (174, 127, 5),
+        "lower": (224, 133, 6),
+        "modifier": (248, 213, 7),
     }
-    assert colors_of(effects[-1])[0] == (110, 100, 55)  # strip: the primary colour
-
-
-# -- a stock full-palette theme: hues preserved, bytes no longer verbatim --
-#
-# Until this change, a theme defining all six named colours was emitted
-# byte-for-byte unchanged (see lib/palette.py's `synthesize` docstring and
-# test_palette.py's `test_full_palette_theme_is_returned_unchanged_by_synthesis_itself`,
-# which still holds — it tests `palette.synthesize()` in isolation, a stage
-# *before* the gamut floor). That guarantee never extended past selection:
-# a pale *declared* colour washes out on an LED exactly like a pale
-# *synthesised* one, so once these bytes reach the actual point of
-# emission (here, `render.build`), the floor applies to them too. This is
-# the one deliberate relaxation in this whole change: "unchanged" now means
-# hue unchanged, not bytes unchanged.
 
 FULL_PASTEL_THEME = {
     "accent": "#e68e0d",
