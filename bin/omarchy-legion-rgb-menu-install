@@ -80,7 +80,10 @@ fi
 row='  "'"$ROW_ID"'": {"icon":"󰌌","label":"Legion RGB","aliases":["legion","rgb","keyboard-rgb"],"action":"'"$ENTRY"'"}'
 
 # Find the line of the final closing brace and insert before it.
-line=$(grep -n '^}' "$EXT" | tail -n 1 | cut -d: -f1)
+# `|| true`: grep exits 1 when there is no closing brace, and under
+# `set -euo pipefail` that would kill the script before the empty-$line
+# fallback below ever ran — making the graceful path dead code.
+line=$(grep -n '^}' "$EXT" | tail -n 1 | cut -d: -f1 || true)
 if [[ -z $line ]]; then
   printf '%s\n' "$row" >>"$EXT"
   exit 0
