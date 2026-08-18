@@ -96,6 +96,19 @@ DIRECTION_LEFT = 4
 _DEFAULT_DIRECTION = DIRECTION_RIGHT
 _DEFAULT_CLOCKWISE = 1
 
+# A horizontal wave crosses the 20-column axis; a vertical one crosses only
+# 8 rows (the matrix `0xC4` reports). At the same speed setting the
+# horizontal takes roughly 2.5x as long to traverse, so it reads as
+# sluggish next to a vertical wave the user set identically.
+#
+# Higher speed values are faster (verified on hardware: speed 4 is visibly
+# quicker than speed 1). The scale is only 0-4, so the 2.5x distance ratio
+# cannot be compensated exactly; one step is the largest correction the
+# scale affords without pinning every horizontal wave to the maximum.
+_HORIZONTAL_DIRECTIONS = frozenset({DIRECTION_LEFT, DIRECTION_RIGHT})
+_HORIZONTAL_SPEED_BOOST = 1
+MAX_SPEED = 4
+
 
 def effect_params(effect_type: str, speed: int) -> dict:
     """Resolve speed/direction/clockwise for one named effect type.
@@ -104,9 +117,13 @@ def effect_params(effect_type: str, speed: int) -> dict:
     own defaults); parameters it does use but that have no user-facing
     setting get a fixed, valid value instead of an out-of-range 0.
     """
+    direction = _DEFAULT_DIRECTION if effect_type in _USES_DIRECTION else 0
+    resolved_speed = speed if effect_type in _USES_SPEED else 0
+    if direction in _HORIZONTAL_DIRECTIONS:
+        resolved_speed = min(resolved_speed + _HORIZONTAL_SPEED_BOOST, MAX_SPEED)
     return {
-        "speed": speed if effect_type in _USES_SPEED else 0,
-        "direction": _DEFAULT_DIRECTION if effect_type in _USES_DIRECTION else 0,
+        "speed": resolved_speed,
+        "direction": direction,
         "clockwise": _DEFAULT_CLOCKWISE if effect_type in _USES_CLOCKWISE else 0,
     }
 

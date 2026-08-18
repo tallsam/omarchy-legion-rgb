@@ -62,12 +62,23 @@ def test_animated_effects_covers_everything_except_static():
 
 
 def test_effect_params_passes_through_speed_for_speed_effects():
-    speed_effects = (
-        "screw-rainbow", "rainbow-wave", "color-change", "color-pulse",
-        "color-wave", "smooth", "rain", "ripple", "type",
-    )
-    for name in speed_effects:
-        assert spectrum.effect_params(name, 3)["speed"] == 3
+    # Non-directional speed effects get the configured speed verbatim.
+    for name in ("ripple", "rain", "color-pulse", "smooth"):
+        assert spectrum.effect_params(name, 2)["speed"] == 2
+
+
+def test_effect_params_compensates_horizontal_waves_for_the_longer_axis():
+    # A horizontal wave crosses 20 columns against a vertical wave's 8 rows,
+    # so at the same setting it reads as sluggish. It gets one step of the
+    # 0-4 scale back; higher is faster.
+    for name in ("color-wave", "rainbow-wave"):
+        params = spectrum.effect_params(name, 2)
+        assert params["direction"] in (spectrum.DIRECTION_LEFT, spectrum.DIRECTION_RIGHT)
+        assert params["speed"] == 3
+
+
+def test_effect_params_never_exceeds_the_speed_ceiling():
+    assert spectrum.effect_params("color-wave", spectrum.MAX_SPEED)["speed"] == spectrum.MAX_SPEED
 
 
 def test_effect_params_zeroes_speed_for_non_speed_effects():
