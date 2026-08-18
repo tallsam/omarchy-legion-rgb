@@ -93,7 +93,11 @@ DIRECTION_LEFT = 4
 # added by this change) — these are just fixed, in-range values so
 # direction/clockwise-consuming effects animate instead of receiving the
 # invalid 0 default.
-_DEFAULT_DIRECTION = DIRECTION_RIGHT
+# Verified on hardware: with DIRECTION_RIGHT the wave effects render as a
+# static image -- nothing moves. DIRECTION_UP produces a visible wave
+# ("red and blue moving up with dark keys between them"). The horizontal
+# axis appears not to be driven on this controller, so up is the default.
+_DEFAULT_DIRECTION = DIRECTION_UP
 _DEFAULT_CLOCKWISE = 1
 
 

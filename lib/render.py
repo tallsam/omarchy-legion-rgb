@@ -267,6 +267,45 @@ def _derive_strip_color(primary: Color) -> Color:
     return _lightness_variant(primary, min(palette.MAX_LIGHTNESS, l + STRIP_LIGHTNESS_DROP))
 
 
+# -- colour-cycling effects need separation, not coherence ----------------
+#
+# `color-change`, `color-pulse`, `color-wave` and `smooth` express
+# themselves *entirely* through the colour changing over time -- unlike
+# `ripple` or `rain`, which move spatially and look alive regardless. After
+# LED gamut mapping the synthesised palette sits inside a narrow hue band
+# (~16 degrees on a real theme), which is right for region banding but
+# leaves a colour cycle with nothing visible to cycle through. Verified on
+# hardware: the same effect with two contrasting colours pulses obviously.
+#
+# Widening the palette is the wrong fix -- that is what put purple and
+# green on a gold theme. Instead these effects get a *subset* of the same
+# palette, greedily chosen for maximum mutual distance, so the cycle is
+# visible while every colour still came from the theme.
+CYCLING_EFFECTS = ("color-change", "color-pulse", "color-wave", "smooth")
+
+CYCLING_COLOR_COUNT = 3
+
+
+def _most_separated(colors: Sequence[Color], count: int) -> list[Color]:
+    """Greedily pick `count` colours that are as far apart as possible."""
+    if len(colors) <= count:
+        return list(colors)
+    pairs = [
+        (palette.distance(a, b), i, j)
+        for i, a in enumerate(colors)
+        for j, b in enumerate(colors)
+        if i < j
+    ]
+    _, i, j = max(pairs)
+    chosen = [colors[i], colors[j]]
+    while len(chosen) < count:
+        remaining = [c for c in colors if c not in chosen]
+        if not remaining:
+            break
+        chosen.append(max(remaining, key=lambda c: min(palette.distance(c, p) for p in chosen)))
+    return chosen
+
+
 def base_color(values: dict, colors: dict, keyboard_color: Color | None = None) -> Color:
     """The colour a mode paints with.
 
@@ -336,6 +375,11 @@ def build(values: dict, colors: dict, keyboard_color: Color | None = None) -> li
             else palette.synthesize(colors, len(PALETTE_NAMES), raw_primary)
         )
         effect_colors = _adjust_and_respace(raw_effect_colors)
+        if effect_name in CYCLING_EFFECTS and not values.get("override"):
+            # A cycle needs colours far enough apart to read as a change;
+            # an override is an explicit single-colour choice and is left
+            # alone.
+            effect_colors = _most_separated(effect_colors, CYCLING_COLOR_COUNT)
         params = spectrum.effect_params(effect_name, values["speed"])
         return [
             spectrum.build_effect(
